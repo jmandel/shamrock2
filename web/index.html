@@ -222,6 +222,11 @@
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
   /* Short screens (a phone on its side): sheets use the height they have. */
+  .qrCard { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0; text-align: center; }
+  .qrCard h3 { margin: 0; font: 600 20px var(--serif); }
+  /* Codes stay dark on white in both themes, with their quiet zone. */
+  .qrCard .qr { width: min(240px, 70vw); background: #fff; border-radius: 12px; line-height: 0; }
+  .qrCard .qr svg { width: 100%; height: auto; }
   @media (max-height: 500px) {
     .sheet { max-height: calc(100% - 8px); gap: 10px; padding-top: 14px; }
     .brand svg { display: none; }
@@ -320,7 +325,7 @@
     <button class="menuBtn" id="connectionBtn">Connection details…</button>
     <div id="tableItems">
     <h2>Table</h2>
-    <div class="row"><button class="menuBtn" id="copyLink">Copy invite link</button></div>
+    <div class="row"><button class="menuBtn" id="copyLink">Copy invite link</button><button class="menuBtn" id="hubQrBtn" hidden>Show join codes</button></div>
     <code id="linkText"></code>
     <button class="menuBtn" id="switchBtn">Switch player / join as someone else</button>
     <button class="menuBtn" id="watchMenuBtn">Watch instead of playing</button>
@@ -349,6 +354,13 @@
     <button id="connectionSave">Save report file</button>
     <textarea id="connectionReport" aria-label="Connection report to copy" readonly hidden></textarea>
     <button id="connectionClose">Close</button>
+  </div>
+</div>
+<div class="overlay" id="hubInviteSheet">
+  <div class="sheet" role="dialog" aria-labelledby="hubInviteTitle">
+    <h2 id="hubInviteTitle">Join this table</h2>
+    <div class="list" id="hubCodes"></div>
+    <button id="hubInviteClose">Close</button>
   </div>
 </div>
 <div class="overlay" id="cloverSheet">

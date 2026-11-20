@@ -14,12 +14,14 @@ import { serve } from './serve.mjs';
 
 const PORT = 8941, RELAY = 8942;
 const srv = await serve({ port: PORT, relayPort: RELAY, quiet: true });
-const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? undefined, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 const fails = [], errors = [];
 const check = (ok, what, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}${detail ? `  — ${detail}` : ''}`); if (!ok) fails.push(what); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await fn()) return true; } catch {} await sleep(150); } return false; };
-const url = (room, extra = '') => `http://localhost:${PORT}/?signal=ws://localhost:${RELAY}&chaos${extra}#${room}`;
+// NET=hub runs every scenario over the offline hub (?hub=here) instead.
+const HUB = process.env.NET === 'hub';
+const url = (room, extra = '') => HUB ? `http://localhost:${PORT}/?hub=here&chaos${extra}#${room}` : `http://localhost:${PORT}/?signal=ws://localhost:${RELAY}&chaos${extra}#${room}`;
 
 /** A player: their own browser context (storage), one page at the table. */
 async function player(name, room, { join = true } = {}) {
@@ -63,6 +65,7 @@ const done = async (ps) => { for (const p of ps) await p.ctx.close().catch(() =>
 // ONLY=text runs just the scenarios whose title contains it.
 async function scenario(title, fn) {
   if (process.env.ONLY && !title.includes(process.env.ONLY)) return;
+  if (HUB && title.includes('signaling relay')) return; // no relay: harness/offline.mjs covers the hub going away
   console.log(`\n# ${title}`);
   try { await fn(); } catch (e) { check(false, `${title}: completed`, e.message.split('\n')[0]); }
 }

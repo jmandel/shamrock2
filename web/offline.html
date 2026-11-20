@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#102719">
+<title>Shamrock offline</title>
+<style>
+  @font-face { font-family: Figtree; font-weight: 400; src: url(fonts/figtree-latin-400-normal.woff2) format('woff2'); }
+  @font-face { font-family: Figtree; font-weight: 700; src: url(fonts/figtree-latin-700-normal.woff2) format('woff2'); }
+  @font-face { font-family: Fraunces; font-weight: 600; src: url(fonts/fraunces-latin-600-normal.woff2) format('woff2'); }
+  :root { --felt: #e6eee2; --sheet: #fff; --fg: #13261a; --dim: #43604c; --go: #f2c14e; --go-fg: #231c05; --chip: #13261a12; --line: #9fbca6; --danger: #a3261a; color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root { --felt: #111613; --sheet: #1d2620; --fg: #edf2ee; --dim: #a8b7ac; --chip: #ffffff14; --line: #3a4b40; --danger: #ffb4a8; color-scheme: dark; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--felt); color: var(--fg); font: 17px/1.4 Figtree, system-ui, sans-serif; }
+  main { max-width: 460px; margin: 0 auto; padding: 24px 18px 40px; display: flex; flex-direction: column; gap: 16px; }
+  h1 { margin: 0; font: 600 34px Fraunces, Georgia, serif; }
+  h2 { margin: 8px 0 0; font: 600 22px Fraunces, Georgia, serif; }
+  p { margin: 0; color: var(--dim); }
+  section { background: var(--sheet); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  button, .btn { font: inherit; font-weight: 700; color: var(--fg); border: 0; border-radius: 999px; background: var(--chip); padding: 12px 18px; min-height: 48px; text-align: center; text-decoration: none; }
+  .go { background: var(--go); color: var(--go-fg); }
+  input { font: 600 19px Figtree, sans-serif; color: var(--fg); background: transparent; border: 2px solid var(--line); border-radius: 14px; padding: 11px 13px; width: 100%; }
+  .qr { width: min(240px, 70vw); align-self: center; background: #fff; border-radius: 12px; line-height: 0; }
+  .qr svg { width: 100%; height: auto; }
+  .err { color: var(--danger); }
+  code { font-size: 15px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shamrock</h1>
+  <p>Play with the people in the room, with no internet. This phone hosts; everyone else joins from their browser.</p>
+
+  <section id="host">
+    <h2>1 · A Wi-Fi network for the table</h2>
+    <p>Already sharing Wi-Fi with everyone (the same router, or this phone’s normal hotspot)? Skip to step 2.</p>
+    <button class="go" id="hotspotBtn">Make a Wi-Fi network on this phone</button>
+    <p id="hotspotStatus" hidden></p>
+    <div class="qr" id="wifiQr" hidden></div>
+  </section>
+
+  <section>
+    <h2>2 · Open the table</h2>
+    <p>Start or pick a table. Then tap <b>Invite</b> (or ⋯ → <b>Show join codes</b>) to show the codes others scan.</p>
+    <a class="btn go" id="openBtn" href="/?hub=here">Open Shamrock</a>
+    <p>Others can also type this into a browser on the same Wi-Fi:</p>
+    <code id="addr">…</code>
+  </section>
+
+  <section id="joinOther">
+    <h2>Joining someone else’s phone?</h2>
+    <p>Join their Wi-Fi first, then scan their game code with the camera. Or type the address their phone shows:</p>
+    <input id="joinAddr" placeholder="192.168.49.1:8787" inputmode="url" autocapitalize="off" spellcheck="false">
+    <button id="joinBtn">Join</button>
+  </section>
+</main>
+<script type="module">
+  import { qrSvg, wifiQrText } from './hub-invite.js';
+  const $ = (id) => document.getElementById(id);
+  const app = window.ShamrockApp;
+  const showAddr = (list) => { $('addr').textContent = list.length ? list.map((a) => `http://${a}`).join('  ·  ') : 'Not on any Wi-Fi yet'; };
+  const refresh = async () => {
+    try { showAddr((await (await fetch('/hub-info', { cache: 'no-store' })).json()).addresses); } catch { showAddr([]); }
+  };
+  refresh();
+  setInterval(refresh, 4000);
+  if (!app) $('host').hidden = true;
+  window.onHotspot = (r) => {
+    $('hotspotBtn').disabled = false;
+    $('hotspotStatus').hidden = false;
+    if (r.error) { $('hotspotStatus').className = 'err'; $('hotspotStatus').textContent = r.error; return; }
+    $('hotspotStatus').className = '';
+    $('hotspotStatus').textContent = `Wi-Fi “${r.ssid}”, password ${r.password}. Others scan this with their camera to join. The game shows this code again under Invite.`;
+    $('wifiQr').innerHTML = qrSvg(wifiQrText(r));
+    $('wifiQr').hidden = false;
+    $('hotspotBtn').textContent = 'Wi-Fi network is on';
+    refresh();
+  };
+  if (app?.hotspotOn()) app.startHotspot(); // shows the running one again
+  $('hotspotBtn').onclick = () => {
+    $('hotspotBtn').disabled = true;
+    $('hotspotStatus').hidden = false;
+    $('hotspotStatus').className = '';
+    $('hotspotStatus').textContent = 'Starting…';
+    app.startHotspot();
+  };
+  $('joinBtn').onclick = () => {
+    const a = $('joinAddr').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (a) location.href = `http://${a.includes(':') ? a : `${a}:8787`}/join`;
+  };
+</script>
+</body>
+</html>

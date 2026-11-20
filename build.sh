@@ -18,5 +18,7 @@ cp core/target/wasm32-unknown-unknown/release/cloverleaf.wasm web/core.wasm
 if [ -d node_modules/trystero ]; then
   node scripts/build-nostr.mjs
   bun build node_modules/@trystero-p2p/ws-relay/dist/index.mjs --target=browser --format=esm --minify --outfile web/vendor/trystero-ws.js
+  bun build scripts/qr-entry.mjs --target=browser --format=esm --minify --outfile web/vendor/qrcode.js
+  sed -i '1i // qrcode-generator 1.4.4, (c) Kazuhiko Arase, MIT licence: https://github.com/kazuhikoarase/qrcode-generator' web/vendor/qrcode.js
 fi
 ls -l web/core.wasm web/vendor/

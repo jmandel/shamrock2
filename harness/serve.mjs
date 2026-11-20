@@ -5,12 +5,17 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWsRelayServer } from '@trystero-p2p/ws-relay/server';
+import { createHub } from './hub.mjs';
 
 const root = fileURLToPath(new URL('../web/', import.meta.url));
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+const apk = fileURLToPath(new URL('../android/build/shamrock.apk', import.meta.url));
 
-export async function serve({ port = 8787, relayPort = 8788, quiet = false } = {}) {
+export async function serve({ port = 8787, relayPort = 8788, quiet = false, host = '127.0.0.1' } = {}) {
+  // The offline hub (?hub=here): what the Android app runs on the host phone.
+  const hub = createHub({ apk, port });
   const http = createServer(async (req, res) => {
+    if (await hub.http(req, res)) return;
     const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
     const file = join(root, path.endsWith('/') ? `${path}index.html` : path);
     try {
@@ -21,15 +26,18 @@ export async function serve({ port = 8787, relayPort = 8788, quiet = false } = {
       res.writeHead(404).end('not found');
     }
   });
-  await new Promise((r) => http.listen(port, '127.0.0.1', r));
+  http.on('upgrade', (req, socket, head) => { if (!hub.upgrade(req, socket, head)) socket.destroy(); });
+  await new Promise((r) => http.listen(port, host, r));
   let relay = createWsRelayServer({ port: relayPort, host: '127.0.0.1' });
   await relay.ready;
   if (!quiet) {
     console.log(`game:   http://localhost:${port}/?signal=ws://localhost:${relayPort}#myroom`);
     console.log(`        (open in several windows; omit ?signal=… to use public Nostr relays instead)`);
+    console.log(`offline: http://localhost:${port}/?hub=here#myroom  (HOST=0.0.0.0 for phones on this Wi-Fi)`);
   }
   return {
-    close: async () => { http.close(); await relay?.close(); },
+    hub,
+    close: async () => { hub.close(); http.close(); await relay?.close(); },
     // For fault tests: the signaling relay goes down (players already
     // connected keep playing over WebRTC; nobody new can find the table).
     stopRelay: async () => { await relay?.close(); relay = null; },
@@ -38,5 +46,5 @@ export async function serve({ port = 8787, relayPort = 8788, quiet = false } = {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  serve({ port: +(process.env.PORT ?? 8787), relayPort: +(process.env.RELAY_PORT ?? 8788) });
+  serve({ port: +(process.env.PORT ?? 8787), relayPort: +(process.env.RELAY_PORT ?? 8788), host: process.env.HOST ?? '127.0.0.1' });
 }

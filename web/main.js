@@ -5,6 +5,8 @@ import { agentTools, offerTools } from './agent.js';
 import { loadIceServers, discoveryTime, refreshDiscoveryClock } from './rtc-config.js';
 import { createConnectionDiagnostics, connectionView } from './diagnostics.js';
 import { watchNostrRelays } from './nostr-health.js';
+import { hubAddress, connectHub, shareAddress } from './hub.js';
+import { openHubInvite } from './hub-invite.js';
 
 const params = new URLSearchParams(location.search);
 // No room in the link (and no shared boards): the home page, listing this
@@ -542,7 +544,8 @@ $('menuBtn').onclick = () => {
   const s = ui();
   renderHappened();
   $('unsubmitBtn').hidden = !s.menu.unsubmit;
-  $('linkText').textContent = tableUrl(roomId);
+  $('linkText').textContent = inviteUrl(roomId);
+  $('hubQrBtn').hidden = !hub;
   // Everyone at the table, by name, with what they're up to.
   const who = sheet('players');
   $('playerList').replaceChildren(...who.rows.map((p) => {
@@ -570,9 +573,10 @@ document.querySelectorAll('.overlay').forEach((o) => o.addEventListener('click',
   if (home) openHome();
 }));
 $('copyLink').onclick = async () => {
-  try { await navigator.clipboard.writeText(tableUrl(roomId)); toast('Invite link copied'); }
+  try { await navigator.clipboard.writeText(inviteUrl(roomId)); toast('Invite link copied'); }
   catch { getSelection().selectAllChildren($('linkText')); toast('Select the link above and copy it'); }
 };
+$('hubQrBtn').onclick = () => openHubInvite({ hub, room: roomId, url: inviteUrl(roomId), closeSheets });
 $('switchBtn').onclick = () => { closeSheets(); openJoin(); };
 $('watchMenuBtn').onclick = watch;
 $('redealBtn').onclick = () => openDeal(true);
@@ -871,6 +875,8 @@ function openClovers() {
 $('cloverClose').onclick = closeSheets;
 $('invite').onclick = async () => {
   stats.presses++;
+  // Offline: show the Wi-Fi, game and app as QR codes to scan.
+  if (hub) return openHubInvite({ hub, room: roomId, url: inviteUrl(roomId), closeSheets });
   const url = tableUrl(roomId);
   try {
     if (navigator.share) return await navigator.share({ title: 'Shamrock', text: 'Join my Shamrock table', url });
@@ -898,12 +904,25 @@ function startAt(room, name, invite) {
 }
 // Links to other tables keep the network this page is on (a private
 // signaling relay, a relay list, test switches), and nothing else.
-const NET_PARAMS = ['signal', 'relays', 'net', 'chaos'];
+const NET_PARAMS = ['signal', 'relays', 'net', 'chaos', 'hub'];
 const netQuery = () => { const q = new URLSearchParams(NET_PARAMS.filter((k) => params.has(k)).map((k) => [k, params.get(k)])).toString(); return q ? `?${q}` : ''; };
-const tableUrl = (room, invite = room === roomId ? invitePayload : recall(`shamrock:${room}:invite`)) => {
+const tableUrl = (room, invite = room === roomId ? invitePayload : recall(`shamrock:${room}:invite`), origin = location.origin) => {
   const q = new URLSearchParams(netQuery());
   if (room && invite) q.set('i', invite);
-  return `${location.origin}${location.pathname}${q.size ? `?${q}` : ''}${room ? `#${room}` : ''}`;
+  return `${origin}${location.pathname}${q.size ? `?${q}` : ''}${room ? `#${room}` : ''}`;
+};
+// The link to send others. On an offline hub, the host's own page is at
+// localhost; the others reach the hub at its address on the phone's Wi-Fi,
+// and open the game from there.
+const hub = params.has('hub') ? hubAddress(params) : null;
+let hubShared = hub;
+if (hub) shareAddress(hub).then((a) => { hubShared = a; });
+const inviteUrl = (room) => {
+  if (!hub) return tableUrl(room);
+  const q = new URLSearchParams(netQuery());
+  q.set('hub', hubShared);
+  if (invitePayload) q.set('i', invitePayload);
+  return `http://${hubShared}/?${q}#${room}`;
 };
 // The page is one table (or the home page) for its whole life: when the
 // #room changes, as with Back/Forward between the home page and a table,
@@ -1130,13 +1149,13 @@ $('homeMenuBtn').onclick = () => goTo('');
 const peers = new Set();
 const diagnostics = createConnectionDiagnostics({
   room: roomId, protocol: X.protocol(),
-  mode: home || solo ? 'inactive' : params.get('net') === 'local' ? 'local' : params.has('signal') ? 'websocket-signaling' : 'nostr',
+  mode: home || solo ? 'inactive' : params.get('net') === 'local' ? 'local' : hub ? 'hub' : params.has('signal') ? 'websocket-signaling' : 'nostr',
   sample: () => {
     const s = ui();
     return { connectedPeers: peers.size, seated: s.seated, phase: s.phase, round: s.round,
       players: s.players.length, playersHere: s.players.filter((p) => !p.away).length,
       sentPackets: stats.transportPackets, receivedPackets: stats.recvPackets,
-      sentBytes: stats.transportBytes, receivedBytes: stats.recvBytes,
+      sentBytes: stats.transportBytes, receivedBytes: stats.recvBytes, hubOpen: !!net?.isOpen?.(),
       state: JSON.stringify(scratchJson(X.digest())),
     };
   },
@@ -1162,6 +1181,12 @@ async function connect() {
       bc.postMessage({ bytes: u8, from: device });
       if (peers.size) { stats.transportPackets++; stats.transportBytes += u8.length; }
     } };
+  }
+  if (hub) {
+    return connectHub({
+      address: hub, room: roomId, device, invite: invitePayload, stats, event: diagnostics.event,
+      joined, left: (id) => left(id), receive: (u8, from) => receive(u8, linkId(from)),
+    });
   }
   const signal = params.get('signal');
   const lib = signal ? await import('./vendor/trystero-ws.js') : await import('./vendor/trystero-nostr.js');

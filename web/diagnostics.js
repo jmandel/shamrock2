@@ -221,7 +221,11 @@ export function connectionView(report) {
   const clockWrong = Number.isFinite(offset) && Math.abs(offset) > Math.max(30000, report.settings.clockUncertaintyMs * 2);
   let headline, advice;
   if (report.mode === 'inactive') { headline = 'This page is not a multiplayer table'; advice = 'Open a table link to connect with friends.'; }
-  else if (!report.online) { headline = 'This device is offline'; advice = 'Reconnect to the internet, then keep this table open.'; }
+  else if (report.mode === 'hub' && !connected) {
+    if (report.app.hubOpen) { headline = 'Connected to the host phone; nobody else here yet'; advice = 'Others scan the Wi-Fi code, then the game code, on the host phone.'; }
+    else { headline = 'Cannot reach the host phone'; advice = 'Join the host phone’s Wi-Fi (scan its Wi-Fi code), keep the Shamrock app open on it, then wait a few seconds.'; }
+  }
+  else if (!report.online && report.mode !== 'hub') { headline = 'This device is offline'; advice = 'Reconnect to the internet, then keep this table open.'; }
   else if (report.fatal) { headline = 'Connection setup failed'; advice = 'Copy this report, then reload the page.'; }
   else if (report.protocolMismatch) { headline = 'A player has a newer game version'; advice = 'Reload this page to use the same version.'; }
   else if (connected) { headline = `Connected to ${connected} other ${connected === 1 ? 'device' : 'devices'}`; advice = report.app.receivedPackets ? 'Game data has arrived. Compare the room code and reports if a player is still missing.' : 'Connected, but no game data has arrived yet. Keep this screen open for a few seconds.'; }
@@ -233,7 +237,7 @@ export function connectionView(report) {
   else { headline = 'No other device found yet'; advice = 'Open the exact same invite link on each device and keep both pages visible. Compare the room code below.'; }
   return { headline, advice, rows: [
     ['Room code', report.roomTag],
-    ['Discovery', report.mode === 'local' ? 'Same-browser tabs' : `${open} of ${report.relays.length} relay sockets open`],
+    ['Discovery', report.mode === 'local' ? 'Same-browser tabs' : report.mode === 'hub' ? `Host phone ${report.app.hubOpen ? 'connected' : 'not reachable'}` : `${open} of ${report.relays.length} relay sockets open`],
     ...(report.mode === 'nostr' ? [['Discovery messages', `${accepted} accepted · ${Math.max(0, rejected)} rejected`]] : []),
     ['Device clock', !Number.isFinite(offset) ? 'Server comparison unavailable' : clockWrong ? `${Math.round(Math.abs(offset) / 1000)} seconds ${offset < 0 ? 'ahead of' : 'behind'} server${report.settings.discoveryClock === 'server' ? ' · discovery corrected' : ''}` : 'Close to server time'],
     ['Connection route', connected ? `${direct} direct · ${turn} TURN${connected > direct + turn ? ` · ${connected - direct - turn} checking` : ''}` : 'No active connection'],
