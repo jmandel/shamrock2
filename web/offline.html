@@ -47,7 +47,7 @@
     <p id="gameNote">It opens your table in their browser. Nobody types anything, and nobody needs the app.</p>
     <div class="qr" id="gameQr" hidden></div>
     <p id="noWifi" class="err" hidden>This phone isn’t on any Wi-Fi yet. Make a Wi-Fi network above, or turn on its hotspot in Settings.</p>
-    <a class="btn go" id="openBtn" href="/?hub=here">Open my table</a>
+    <a class="btn go" id="openBtn" href="/?hub=here">Start a table</a>
     <p>Both codes are also in the game under <b>Invite</b> (or ⋯ → <b>Show join codes</b>).</p>
     <details><summary>Can’t scan?</summary><p>On the same Wi-Fi, open this in a browser: <code id="addr">…</code></p></details>
   </section>
@@ -76,8 +76,17 @@
     $('gameQr').hidden = !list.length;
     if (list.length && list[0] !== shown) { shown = list[0]; $('gameQr').innerHTML = qrSvg(`http://${shown}/join`); }
   };
+  // The table this phone is at, if any (the hub knows which one).
+  const showTable = (room) => {
+    $('openBtn').textContent = room ? 'Back to my table' : 'Start a table';
+    $('openBtn').href = room ? `/?hub=here#${encodeURIComponent(room)}` : '/?hub=here';
+  };
   const refresh = async () => {
-    try { showAddr((await (await fetch('/hub-info', { cache: 'no-store' })).json()).addresses); } catch { showAddr([]); }
+    try {
+      const info = await (await fetch('/hub-info', { cache: 'no-store' })).json();
+      showAddr(info.addresses);
+      showTable(info.room);
+    } catch { showAddr([]); }
   };
   refresh();
   setInterval(refresh, 3000);
