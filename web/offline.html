@@ -21,6 +21,7 @@
   section { background: var(--sheet); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
   button, .btn { font: inherit; font-weight: 700; color: var(--fg); border: 0; border-radius: 999px; background: var(--chip); padding: 12px 18px; min-height: 48px; text-align: center; text-decoration: none; }
   .go { background: var(--go); color: var(--go-fg); }
+  label { display: flex; flex-direction: column; gap: 6px; font-weight: 700; }
   input { font: 600 19px Figtree, sans-serif; color: var(--fg); background: transparent; border: 2px solid var(--line); border-radius: 14px; padding: 11px 13px; width: 100%; }
   .qr { width: min(240px, 70vw); align-self: center; background: #fff; border-radius: 12px; line-height: 0; }
   .qr svg { width: 100%; height: auto; }
@@ -43,11 +44,13 @@
   </section>
 
   <section id="gameStep">
-    <h2 id="openTitle">2 · Then everyone scans this</h2>
-    <p id="gameNote">It opens your table in their browser. Nobody types anything, and nobody needs the app.</p>
+    <h2 id="openTitle">2 · Your table</h2>
+    <label>Table name<input id="tableName" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40"></label>
+    <label>Your name<input id="myName" autocomplete="off" maxlength="24" placeholder="So others know who’s who"></label>
+    <p id="gameNote">Then everyone scans this. It opens <b id="tableShown"></b> in their browser. Nobody types anything, and nobody needs the app.</p>
     <div class="qr" id="gameQr" hidden></div>
     <p id="noWifi" class="err" hidden>This phone isn’t on any Wi-Fi yet. Make a Wi-Fi network above, or turn on its hotspot in Settings.</p>
-    <a class="btn go" id="openBtn" href="/?hub=here">Start a table</a>
+    <button class="go" id="openBtn">Open this table</button>
     <p>Both codes are also in the game under <b>Invite</b> (or ⋯ → <b>Show join codes</b>).</p>
     <details><summary>Can’t scan?</summary><p>On the same Wi-Fi, open this in a browser: <code id="addr">…</code></p></details>
   </section>
@@ -69,28 +72,54 @@
       try { if ((await (await fetch('/hub-info', { cache: 'no-store' })).json()).room) location.href = '/join'; } catch {}
     }, 2000);
   }
-  let shown = null;
-  const showAddr = (list) => {
-    $('addr').textContent = list.length ? list.map((a) => `http://${a}/join`).join('  ·  ') : '…';
-    $('noWifi').hidden = !!list.length;
-    $('gameQr').hidden = !list.length;
-    if (list.length && list[0] !== shown) { shown = list[0]; $('gameQr').innerHTML = qrSvg(`http://${shown}/join`); }
+  // Table names follow the game's own rules (the engine's norm_room and
+  // suggest_room): typed "Family Night" is the link family-night.
+  const { instance } = await WebAssembly.instantiateStreaming(fetch('core.wasm'), {});
+  const X = instance.exports, enc = new TextEncoder(), dec = new TextDecoder();
+  X.init(...crypto.getRandomValues(new Uint32Array(2)));
+  const scratch = (n) => dec.decode(new Uint8Array(X.memory.buffer, X.scratch_ptr(), n));
+  const normRoom = (t) => { const b = enc.encode(t); new Uint8Array(X.memory.buffer, X.inbox_reserve(b.length), b.length).set(b); return scratch(X.norm_room(b.length)); };
+  const suggestRoom = () => scratch(X.suggest_room(crypto.getRandomValues(new Uint32Array(1))[0]));
+  const store = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
+  const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const TABLE = 'shamrock:offline:table';
+
+  let address = null, typed = false;
+  const room = () => normRoom($('tableName').value) || normRoom($('tableName').placeholder);
+  const joinLink = () => `http://${address}/join?room=${encodeURIComponent(room())}`;
+  let shownQr = '';
+  const render = () => {
+    $('tableShown').textContent = room();
+    $('addr').textContent = address ? joinLink() : '…';
+    $('noWifi').hidden = !!address;
+    $('gameQr').hidden = !address;
+    if (address && joinLink() !== shownQr) { shownQr = joinLink(); $('gameQr').innerHTML = qrSvg(shownQr); }
   };
-  // The table this phone is at, if any (the hub knows which one).
-  const showTable = (room) => {
-    $('openBtn').textContent = room ? 'Back to my table' : 'Start a table';
-    $('openBtn').href = room ? `/?hub=here#${encodeURIComponent(room)}` : '/?hub=here';
+  $('tableName').placeholder = suggestRoom();
+  $('tableName').value = recall(TABLE) ?? '';
+  $('myName').value = recall('shamrock:name') ?? '';
+  $('tableName').oninput = () => { typed = true; store(TABLE, $('tableName').value.trim()); render(); };
+  $('myName').oninput = () => store('shamrock:name', $('myName').value.trim());
+  // Go to the table as this name (the game remembers it there and sits down).
+  $('openBtn').onclick = () => {
+    const r = room(), name = $('myName').value.trim();
+    store(TABLE, $('tableName').value.trim() || r);
+    if (name) { store('shamrock:name', name); store(`shamrock:${r}:name`, name); }
+    location.href = `/?hub=here#${encodeURIComponent(r)}`;
   };
   const refresh = async () => {
     try {
       const info = await (await fetch('/hub-info', { cache: 'no-store' })).json();
-      showAddr(info.addresses);
-      showTable(info.room);
-    } catch { showAddr([]); }
+      address = info.addresses?.[0] ?? null;
+      // Back from a table: that's the one to show, unless a name was typed.
+      if (info.room && !typed && !$('tableName').value) $('tableName').value = info.room;
+    } catch { address = null; }
+    render();
   };
+  render();
   refresh();
   setInterval(refresh, 3000);
-  if (!app) { $('host').hidden = true; $('openTitle').textContent = 'Scan to open the game'; $('openBtn').hidden = true; }
+  if (!app) { $('host').hidden = true; $('gameStep').hidden = true; }
   let hotspotOn = false;
   const hotspotOff = () => {
     hotspotOn = false;
