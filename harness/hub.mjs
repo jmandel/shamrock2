@@ -67,6 +67,7 @@ export function createHub({ apk = null, port } = {}) {
       }
       if (url.pathname === '/join') {
         const room = url.searchParams.get('room') ?? lastRoom;
+        if (!room) { res.writeHead(302, { location: '/offline.html?wait', 'cache-control': 'no-store' }); res.end(); return true; }
         const q = new URLSearchParams({ hub: 'here' });
         if (room && invites.get(room)) q.set('i', invites.get(room));
         res.writeHead(302, { location: `/?${q}${room ? `#${encodeURIComponent(room)}` : ''}`, 'cache-control': 'no-store' });

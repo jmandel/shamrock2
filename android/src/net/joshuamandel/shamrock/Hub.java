@@ -191,6 +191,8 @@ public final class Hub {
 
   private synchronized void join(OutputStream out, Map<String, String> q) throws IOException {
     String room = q.containsKey("room") ? q.get("room") : localRoom != null ? localRoom : lastRoom;
+    // Nobody at a table yet: wait on a page that comes back here once there is one.
+    if (room == null) { respond(out, 302, "text/plain", new byte[0], "Location: /offline.html?wait\r\n"); return; }
     StringBuilder loc = new StringBuilder("/?hub=here");
     if (room != null && invites.containsKey(room)) loc.append("&i=").append(URLEncoder.encode(invites.get(room), "UTF-8"));
     if (room != null) loc.append('#').append(URLEncoder.encode(room, "UTF-8").replace("+", "%20"));
