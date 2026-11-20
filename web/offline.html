@@ -82,19 +82,34 @@
   refresh();
   setInterval(refresh, 3000);
   if (!app) { $('host').hidden = true; $('openTitle').textContent = 'Scan to open the game'; $('openBtn').hidden = true; }
+  let hotspotOn = false;
+  const hotspotOff = () => {
+    hotspotOn = false;
+    $('hotspotBtn').textContent = 'Make a Wi-Fi network on this phone';
+    $('wifiQr').hidden = true;
+  };
   window.onHotspot = (r) => {
     $('hotspotBtn').disabled = false;
     $('hotspotStatus').hidden = false;
-    if (r.error) { $('hotspotStatus').className = 'err'; $('hotspotStatus').textContent = r.error; return; }
+    if (r.error) { hotspotOff(); $('hotspotStatus').className = 'err'; $('hotspotStatus').textContent = r.error; return; }
+    hotspotOn = true;
     $('hotspotStatus').className = '';
     $('hotspotStatus').textContent = `Wi-Fi “${r.ssid}”, password ${r.password}. Everyone scans this first, with their camera.`;
     $('wifiQr').innerHTML = qrSvg(wifiQrText(r));
     $('wifiQr').hidden = false;
-    $('hotspotBtn').textContent = 'Wi-Fi network is on';
+    $('hotspotBtn').textContent = 'Turn off this Wi-Fi network';
     refresh();
   };
   if (app?.hotspotOn()) app.startHotspot(); // shows the running one again
   $('hotspotBtn').onclick = () => {
+    if (hotspotOn) {
+      app.stopHotspot();
+      hotspotOff();
+      $('hotspotStatus').className = '';
+      $('hotspotStatus').textContent = 'Wi-Fi network is off. Anyone still playing is disconnected until it’s back on.';
+      setTimeout(refresh, 800);
+      return;
+    }
     $('hotspotBtn').disabled = true;
     $('hotspotStatus').hidden = false;
     $('hotspotStatus').className = '';

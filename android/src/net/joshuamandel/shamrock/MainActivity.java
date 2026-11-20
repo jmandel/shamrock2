@@ -128,6 +128,7 @@ public final class MainActivity extends Activity {
           main.postDelayed(MainActivity.this::reportHotspot, 800);
         }
         @Override public void onStopped() {
+          if (hotspot == null) return; // we stopped it
           hotspot = null; Hub.wifiSsid = null; Hub.wifiPassword = null;
           js("onHotspot", "{\"error\":\"The hotspot stopped.\"}");
         }
