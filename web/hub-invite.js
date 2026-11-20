@@ -51,9 +51,11 @@ export async function openHubInvite({ hub, room, url, closeSheets }) {
       'Optional. Downloads the app from this phone; allow the install when asked. In the app, tap Join and pick this phone.',
       `http://${addr}/app`));
   }
-  const addrs = document.createElement('p');
+  // For a device without a camera that reads codes.
+  const addrs = document.createElement('details');
   addrs.className = 'tip';
-  addrs.textContent = `Game address: ${url.length < 120 ? url : `http://${addr}/join`}`;
+  addrs.innerHTML = '<summary>Can’t scan?</summary><p></p>';
+  addrs.querySelector('p').textContent = `On the same Wi-Fi, open http://${addr}/join in a browser.`;
   list.replaceChildren(...cards, addrs);
 }
 

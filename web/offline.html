@@ -26,6 +26,7 @@
   .qr svg { width: 100%; height: auto; }
   .err { color: var(--danger); }
   code { font-size: 15px; overflow-wrap: anywhere; }
+  summary { color: var(--dim); cursor: pointer; }
 </style>
 </head>
 <body>
@@ -42,18 +43,10 @@
   </section>
 
   <section>
-    <h2>2 · Open the table</h2>
-    <p>Start or pick a table. Then tap <b>Invite</b> (or ⋯ → <b>Show join codes</b>) to show the codes others scan.</p>
+    <h2 id="openTitle">2 · Open the table</h2>
+    <p>Start or pick a table, then tap <b>Invite</b> (or ⋯ → <b>Show join codes</b>). Everyone scans two codes with their camera: the Wi-Fi, then the game. Nobody types anything, and nobody needs the app.</p>
     <a class="btn go" id="openBtn" href="/?hub=here">Open Shamrock</a>
-    <p>Others can also type this into a browser on the same Wi-Fi:</p>
-    <code id="addr">…</code>
-  </section>
-
-  <section id="joinOther">
-    <h2>Joining someone else’s phone?</h2>
-    <p>Join their Wi-Fi first, then scan their game code with the camera. Or type the address their phone shows:</p>
-    <input id="joinAddr" placeholder="192.168.49.1:8787" inputmode="url" autocapitalize="off" spellcheck="false">
-    <button id="joinBtn">Join</button>
+    <details><summary>Can’t scan?</summary><p>On the same Wi-Fi, open this in a browser: <code id="addr">…</code></p></details>
   </section>
 </main>
 <script type="module">
@@ -66,7 +59,7 @@
   };
   refresh();
   setInterval(refresh, 4000);
-  if (!app) $('host').hidden = true;
+  if (!app) { $('host').hidden = true; $('openTitle').textContent = 'Open the table'; }
   window.onHotspot = (r) => {
     $('hotspotBtn').disabled = false;
     $('hotspotStatus').hidden = false;
@@ -85,10 +78,6 @@
     $('hotspotStatus').className = '';
     $('hotspotStatus').textContent = 'Starting…';
     app.startHotspot();
-  };
-  $('joinBtn').onclick = () => {
-    const a = $('joinAddr').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    if (a) location.href = `http://${a.includes(':') ? a : `${a}:8787`}/join`;
   };
 </script>
 </body>
