@@ -19,6 +19,7 @@ const MAX_QUEUE_PACKETS = 64;
 const MAX_QUEUE_BYTES = 512 * 1024;
 const HELLO_TIMEOUT_MS = 10_000;
 const DIAL_TIMEOUT_MS = 25_000;
+const MAP_FAILOVER_TIMEOUT_MS = 8_000;
 const WASM_BOOT_TIMEOUT_MS = 30_000;
 const FALLBACK_DEADLINE_MS = 35_000;
 const PING_INTERVAL_MS = 15_000;
@@ -162,6 +163,7 @@ export function createTailcatFallback({
   mode, // 'nostr' | 'websocket-signaling'
   lib,
   derpMapUrl,
+  derpMapUrls,
   discoveryTime,
   hasRtcPeer,
   onPeerOpen,
@@ -171,14 +173,19 @@ export function createTailcatFallback({
   onEvent = () => {},
   timings = {},
 }) {
+  const mapUrls = Array.isArray(derpMapUrls) && derpMapUrls.length
+    ? derpMapUrls.filter((u) => typeof u === 'string' && u)
+    : (derpMapUrl ? [derpMapUrl] : []);
   const fallbackDeadlineMs = timings.fallbackDeadlineMs ?? FALLBACK_DEADLINE_MS;
   const silenceTimeoutMs = timings.silenceTimeoutMs ?? SILENCE_TIMEOUT_MS;
   const pingIntervalMs = timings.pingIntervalMs ?? PING_INTERVAL_MS;
   const dialTimeoutMs = timings.dialTimeoutMs ?? DIAL_TIMEOUT_MS;
+  const mapFailoverTimeoutMs = timings.mapFailoverTimeoutMs ?? MAP_FAILOVER_TIMEOUT_MS;
   const loadWasm = timings.ensureWasmLoaded ?? ensureWasmLoaded;
   let stopped = false;
   let state = 'idle'; // 'idle' | 'loading' | 'listening' | 'failed'
   let listener = null;
+  let activeMapIdx = 0;
   let startPromise = null;
   let announceGen = 0;
   let loggedAnnounceGen = 0;
@@ -369,6 +376,7 @@ export function createTailcatFallback({
       addr: listener.addr,
       gen: announceGen,
       ts: Math.round(discoveryTime()),
+      mapIdx: activeMapIdx,
       ...(need.length ? { need } : {}),
     });
   };
@@ -389,6 +397,38 @@ export function createTailcatFallback({
     }
   };
 
+  const listenOnUrl = (url, maxWaitMs) => {
+    let timedOut = false;
+    let timer = null;
+    const p = globalThis.tailcatListen({
+      derpMapURL: url,
+      onConnection: (conn) => {
+        if (stopped || timedOut) { try { conn.close(); } catch {} return; }
+        accepted++;
+        onEvent('tailcat-accept');
+        void attachConn(conn, null);
+      },
+    });
+    if (!maxWaitMs) return p;
+    return new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error('derp-map-timeout'));
+      }, maxWaitMs);
+      p.then(
+        (ln) => {
+          clearTimeout(timer);
+          if (timedOut) { try { ln.close(); } catch {} return; }
+          resolve(ln);
+        },
+        (err) => {
+          clearTimeout(timer);
+          if (!timedOut) reject(err);
+        },
+      );
+    });
+  };
+
   async function ensureListening() {
     if (stopped) return null;
     if (listener) {
@@ -404,23 +444,34 @@ export function createTailcatFallback({
       await loadWasm();
       if (stopped) return null;
       onEvent('tailcat-wasm-ready', { loadMs: wasmLoadMs });
-      const ln = await globalThis.tailcatListen({
-        derpMapURL: derpMapUrl,
-        onConnection: (conn) => {
-          if (stopped) { try { conn.close(); } catch {} return; }
-          accepted++;
-          onEvent('tailcat-accept');
-          void attachConn(conn, null);
-        },
-      });
+      if (!mapUrls.length) throw new Error('No DERP map URLs configured');
+      let ln = null;
+      let chosenIdx = 0;
+      let lastErr = null;
+      for (let i = 0; i < mapUrls.length; i++) {
+        if (stopped) return null;
+        const maxWaitMs = i < mapUrls.length - 1 ? mapFailoverTimeoutMs : 0;
+        try {
+          ln = await listenOnUrl(mapUrls[i], maxWaitMs);
+          chosenIdx = i;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (i < mapUrls.length - 1 && !stopped) {
+            onEvent('tailcat-map-failover', { from: i, to: i + 1 });
+          }
+        }
+      }
+      if (!ln) throw lastErr ?? new Error('All DERP maps failed');
       if (stopped) {
         try { ln.close(); } catch {}
         return null;
       }
       listener = ln;
+      activeMapIdx = chosenIdx;
       announceGen = ++nextAnnounceGen;
       emitState('listening');
-      onEvent('tailcat-listening');
+      onEvent('tailcat-listening', { mapIndex: chosenIdx });
       scheduleAnnounceLoop();
       if (!needsAnnounce()) {
         reconcileIdleState();
@@ -429,7 +480,7 @@ export function createTailcatFallback({
       await maybeAnnounce('initial');
       for (const peerId of pendingPeers) {
         const info = remoteAddrs.get(peerId);
-        if (info && selfId < peerId) void maybeDial(peerId, info.addr);
+        if (info && selfId < peerId) void maybeDial(peerId, info.addr, info.mapIdx);
       }
       return ln;
     })().catch((err) => {
@@ -449,7 +500,7 @@ export function createTailcatFallback({
     let msg;
     try { msg = await cryptoCtx.open(encoded); } catch { return; }
     if (!msg || msg.v !== 1) return;
-    const { peerId, addr, gen, ts, need } = msg;
+    const { peerId, addr, gen, ts, need, mapIdx } = msg;
     if (typeof peerId !== 'string' || !peerId || peerId.length > 64 || peerId === selfId) return;
     if (typeof addr !== 'string' || !addr.startsWith('tc') || addr.length > 512) return;
     if (!Number.isInteger(gen) || gen < 1 || !Number.isFinite(ts)) return;
@@ -457,12 +508,13 @@ export function createTailcatFallback({
       onEvent('tailcat-stale-announce');
       return;
     }
+    const peerMapIdx = Number.isInteger(mapIdx) && mapIdx >= 0 && mapIdx < mapUrls.length ? mapIdx : null;
 
     const prev = seenRemote.get(peerId);
     if (prev && gen < prev.gen) return;
     const isFresh = !prev || gen > prev.gen || addr !== prev.addr;
     seenRemote.set(peerId, { addr, gen, lastDialAt: prev?.lastDialAt ?? 0 });
-    remoteAddrs.set(peerId, { addr, gen });
+    remoteAddrs.set(peerId, { addr, gen, mapIdx: peerMapIdx });
 
     // If we already have a working WebRTC link to this peer, only engage fallback
     // when the peer explicitly names us in `need` (handles asymmetric half-open
@@ -488,7 +540,7 @@ export function createTailcatFallback({
       if (links.size === 0 && !hasRtcPeer?.()) armDeadline();
       if (selfId < peerId) {
         if (isFresh || (!links.has(peerId) && !activeDials.has(peerId) && performance.now() - (prev?.lastDialAt ?? 0) > 15_000)) {
-          void maybeDial(peerId, addr);
+          void maybeDial(peerId, addr, peerMapIdx);
         }
       } else if (isFresh && !links.has(peerId)) {
         void maybeAnnounce('reply');
@@ -496,7 +548,7 @@ export function createTailcatFallback({
     }
   }
 
-  async function maybeDial(peerId, addr) {
+  async function maybeDial(peerId, addr, preferredMapIdx = null) {
     if (stopped || !listener || selfId >= peerId) return;
     if (links.has(peerId)) return;
     const existing = activeDials.get(peerId);
@@ -509,23 +561,55 @@ export function createTailcatFallback({
     const seen = seenRemote.get(peerId);
     if (seen) seen.lastDialAt = performance.now();
 
+    // Order DERP maps: peer's announced map index first (if valid), then remaining configured maps.
+    const candidates = [];
+    if (Number.isInteger(preferredMapIdx) && preferredMapIdx >= 0 && preferredMapIdx < mapUrls.length) {
+      candidates.push(mapUrls[preferredMapIdx]);
+    }
+    for (let i = 0; i < mapUrls.length; i++) {
+      if (!candidates.includes(mapUrls[i])) candidates.push(mapUrls[i]);
+    }
+
     dials++;
     onEvent('tailcat-dial-start');
-    const handle = globalThis.tailcatDial({
-      addr,
-      derpMapURL: derpMapUrl,
-      timeoutMs: dialTimeoutMs,
-    });
-    activeDials.set(peerId, { cancel: handle.cancel, addr });
+    let cancelled = false;
+    let currentCancel = null;
+    const cancel = () => {
+      cancelled = true;
+      try { currentCancel?.(); } catch {}
+    };
+    activeDials.set(peerId, { cancel, addr });
+
+    let conn = null;
     try {
-      const conn = await handle.promise;
-      if (activeDials.get(peerId)?.cancel === handle.cancel) activeDials.delete(peerId);
-      if (stopped) { try { conn.close(); } catch {} return; }
+      let lastErr = null;
+      for (let i = 0; i < candidates.length; i++) {
+        if (stopped || cancelled || links.has(peerId)) break;
+        const timeoutMs = i < candidates.length - 1 ? Math.min(dialTimeoutMs, mapFailoverTimeoutMs) : dialTimeoutMs;
+        const handle = globalThis.tailcatDial({
+          addr,
+          derpMapURL: candidates[i],
+          timeoutMs,
+        });
+        currentCancel = handle.cancel;
+        try {
+          conn = await handle.promise;
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (activeDials.get(peerId)?.cancel === cancel) activeDials.delete(peerId);
+      if (stopped || cancelled) {
+        if (conn) { try { conn.close(); } catch {} }
+        return;
+      }
+      if (!conn) throw lastErr ?? new Error('dial-failed');
       retryCounts.delete(peerId);
       await attachConn(conn, peerId);
     } catch {
-      if (activeDials.get(peerId)?.cancel === handle.cancel) activeDials.delete(peerId);
-      if (stopped || links.has(peerId)) return;
+      if (activeDials.get(peerId)?.cancel === cancel) activeDials.delete(peerId);
+      if (stopped || cancelled || links.has(peerId)) return;
       noteError('dial-failed');
       const count = (retryCounts.get(peerId) ?? 0) + 1;
       retryCounts.set(peerId, count);
@@ -534,7 +618,7 @@ export function createTailcatFallback({
         setRetryTimer(peerId, () => {
           const latest = remoteAddrs.get(peerId);
           if (!stopped && latest && pendingPeers.has(peerId) && !links.has(peerId)) {
-            void maybeDial(peerId, latest.addr);
+            void maybeDial(peerId, latest.addr, latest.mapIdx);
           }
         }, delay);
       } else {
@@ -756,7 +840,8 @@ export function createTailcatFallback({
       void ensureListening().then((ln) => {
         if (stopped || !ln) return;
         if (peerId && remoteAddrs.has(peerId) && selfId < peerId) {
-          void maybeDial(peerId, remoteAddrs.get(peerId).addr);
+          const info = remoteAddrs.get(peerId);
+          void maybeDial(peerId, info.addr, info.mapIdx);
         } else if (needsAnnounce()) {
           void maybeAnnounce('reply');
         }

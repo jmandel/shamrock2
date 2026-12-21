@@ -260,12 +260,34 @@ try {
     assert.equal(aRep.current.tailcat.activePeers, 1, 'Alice bridges to Carol over tailcat');
     assert.equal(cRep.current.tailcat.activePeers, 2, 'Carol connects to both Alice and Bob over tailcat');
     // M1 regression: after Carol departs cleanly, Alice & Bob remain direct with 0 tailcat peers.
+    await carol.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    await new Promise((r) => setTimeout(r, 150));
     await carol.context().close();
     await Promise.all([alice, bob].map((p) => p.waitForFunction(() => __cl.peerCount() === 1, null, { timeout: 10000 })));
     assert.equal((await alice.evaluate(() => __cl.connectionReport())).current.tailcat.activePeers, 0);
     assert.equal((await bob.evaluate(() => __cl.connectionReport())).current.tailcat.activePeers, 0);
     console.log('PASS hybrid 3-player room keeps direct WebRTC between healthy peers while bridging blocked peer over tailcat');
     await close([alice, bob]);
+  }
+  {
+    // Multi-map failover: dead primary DERP map automatically fails over to live secondary.
+    const room = `derp-failover-${randomUUID()}`;
+    const failoverMaps = `https://127.0.0.1:1/dead-derpmap.json,${localDerp.derpMapUrl}`;
+    const pages = await Promise.all([
+      page(room, { block: true, derpMapUrl: failoverMaps }),
+      page(room, { block: true, derpMapUrl: failoverMaps }),
+    ]);
+    await connected(pages, 1, 70000);
+    await pages[0].evaluate(() => __cl.joinAs('Ada'));
+    await pages[1].evaluate(() => __cl.joinAs('Bo'));
+    await Promise.all(pages.map((p) => p.waitForFunction(() => __cl.ui().dealable.length === 2, null, { timeout: 20000 })));
+    for (const p of pages) {
+      const rep = await p.evaluate(() => __cl.connectionReport());
+      assert(rep.current.events.some((e) => e.kind === 'tailcat-map-failover' && e.from === 0 && e.to === 1), 'expected failover event 0 -> 1');
+      assert.equal(rep.current.tailcat.activePeers, 1);
+    }
+    console.log('PASS dead primary DERP map automatically fails over to secondary and syncs gameplay');
+    await close(pages);
   }
   {
     const room = `config-down-${randomUUID()}`;

@@ -28,32 +28,40 @@ export async function refreshDiscoveryClock() {
 }
 
 function parseTailcatConfig(config, derpOverride) {
-  // Query ?derpmap=... is restricted strictly to loopback for local testing so
-  // a crafted invite URL cannot redirect fallback traffic to an arbitrary server.
+  // Query ?derpmap=... (single URL or comma-separated failover list) is restricted
+  // strictly to loopback for local testing so a crafted invite URL cannot redirect
+  // fallback traffic to an arbitrary server.
   if (derpOverride) {
-    try {
-      const u = new URL(derpOverride, location.href);
-      if ((u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOSTS.has(u.hostname)) {
-        return { enabled: true, derpMapUrl: u.toString() };
-      }
-    } catch {}
-  }
-  if (config?.tailcat === false) return { enabled: false, derpMapUrl: null };
-  if (config?.tailcat && typeof config.tailcat === 'object') {
-    const raw = config.tailcat.derpMapUrl;
-    if (typeof raw === 'string' && /^https?:\/\//.test(raw)) {
-      return { enabled: true, derpMapUrl: raw };
+    const urls = [];
+    for (const part of String(derpOverride).split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      try {
+        const u = new URL(trimmed, location.href);
+        if ((u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOSTS.has(u.hostname)) {
+          urls.push(u.toString());
+        }
+      } catch {}
     }
-    return { enabled: false, derpMapUrl: null };
+    if (urls.length) return { enabled: true, derpMapUrl: urls[0], derpMapUrls: urls };
   }
-  return { enabled: false, derpMapUrl: null };
+  if (config?.tailcat === false) return { enabled: false, derpMapUrl: null, derpMapUrls: [] };
+  if (config?.tailcat && typeof config.tailcat === 'object') {
+    const rawList = Array.isArray(config.tailcat.derpMapUrls)
+      ? config.tailcat.derpMapUrls
+      : (typeof config.tailcat.derpMapUrl === 'string' ? [config.tailcat.derpMapUrl] : []);
+    const urls = [...new Set(rawList.filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)))];
+    if (urls.length) return { enabled: true, derpMapUrl: urls[0], derpMapUrls: urls };
+    return { enabled: false, derpMapUrl: null, derpMapUrls: [] };
+  }
+  return { enabled: false, derpMapUrl: null, derpMapUrls: [] };
 }
 
 export async function loadNetworkConfig(report = () => {}, { derpOverride = null } = {}) {
   serverClock = null;
   let stage = 'configuration';
   let clock = { clockOffsetMs: null, clockUncertaintyMs: null, discoveryClock: 'device' };
-  let tailcat = { enabled: false, derpMapUrl: null };
+  let tailcat = { enabled: false, derpMapUrl: null, derpMapUrls: [] };
   const get = async (url) => {
     const start = Date.now(), tick = performance.now();
     const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) });

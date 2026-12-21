@@ -1,6 +1,9 @@
 {
   "iceServers": [],
   "tailcat": {
-    "derpMapUrl": "https://tailcat.dev/derpmap.json"
+    "derpMapUrls": [
+      "https://shamrock2-derp.fly.dev/derpmap.json",
+      "https://tailcat.dev/derpmap.json"
+    ]
   }
 }

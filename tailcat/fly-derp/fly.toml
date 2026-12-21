@@ -1,0 +1,34 @@
+app = "shamrock2-derp"
+primary_region = "iad"
+
+[env]
+  LISTEN_ADDR = ":8080"
+  DERP_HOSTNAME = "shamrock2-derp.fly.dev"
+  ALLOWED_ORIGINS = "https://joshuamandel.com"
+  REGION_ID = "900"
+  REGION_CODE = "shamrock"
+  REGION_NAME = "Shamrock Relay"
+  MAX_CLIENTS = "256"
+  MAX_PER_IP = "48"
+  RATE_BYTES_PER_SEC = "65536"
+  RATE_BURST_BYTES = "131072"
+  MAX_CONN_DURATION = "6h"
+  TRUST_PROXY = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "connections"
+    hard_limit = 320
+    soft_limit = 256
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "256mb"

@@ -1247,6 +1247,7 @@ async function connect() {
         mode: signal ? 'websocket-signaling' : 'nostr',
         lib,
         derpMapUrl: tailcatCfg.derpMapUrl,
+        derpMapUrls: tailcatCfg.derpMapUrls,
         discoveryTime,
         hasRtcPeer: (id) => (id ? rtcPeers.has(id) : rtcPeers.size > 0),
         onPeerOpen: (id) => { if (current === generation) peerJoined(id, 'tc'); },

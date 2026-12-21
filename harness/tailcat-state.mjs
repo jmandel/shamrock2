@@ -157,3 +157,123 @@ function encodeFrame(type, payload) {
   tc.close();
   console.log('PASS RTC recovery during WASM boot reconciles cleanly to idle');
 }
+
+// 4. Multi-map listener failover: timed-out primary fails over to secondary, and late primary closes cleanly.
+{
+  const sock = fakeSocket();
+  const listenUrls = [];
+  let resolvePrimary;
+  let primaryClosed = false;
+  globalThis.tailcatListen = ({ derpMapURL }) => {
+    listenUrls.push(derpMapURL);
+    if (derpMapURL.includes('primary')) {
+      return new Promise((res) => {
+        resolvePrimary = () => res({ addr: 'tcPrimaryLate123456', close() { primaryClosed = true; } });
+      });
+    }
+    return Promise.resolve({ addr: 'tcSecondaryAddr123456', close() {} });
+  };
+  const events = [];
+  const tc = createTailcatFallback({
+    roomId: 'unit-map-failover',
+    selfId: 'peer-z',
+    mode: 'websocket-signaling',
+    lib: { getRelaySockets: () => ({ ws: sock }) },
+    derpMapUrls: ['https://127.0.0.1/primary.json', 'https://127.0.0.1/secondary.json'],
+    discoveryTime: () => Date.now(),
+    hasRtcPeer: () => false,
+    onPeerOpen: () => {},
+    onPeerClose: () => {},
+    onPeerMessage: () => {},
+    onStateChange: () => {},
+    onEvent: (kind, data) => events.push({ kind, data }),
+    timings: { fallbackDeadlineMs: 400, mapFailoverTimeoutMs: 40, ensureWasmLoaded: async () => {} },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  tc.trigger('peer-a');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(listenUrls, ['https://127.0.0.1/primary.json', 'https://127.0.0.1/secondary.json']);
+  assert(events.some((e) => e.kind === 'tailcat-map-failover' && e.data?.from === 0 && e.data?.to === 1));
+  assert(events.some((e) => e.kind === 'tailcat-listening' && e.data?.mapIndex === 1));
+  // Late resolution of the timed-out primary listener must close itself immediately.
+  resolvePrimary();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(primaryClosed, true, 'late-resolving primary listener must be closed');
+  tc.close();
+  console.log('PASS multi-map listener failover times out dead primary and closes late listener');
+}
+
+// 5. Multi-map dialer prefers peer's announced mapIdx and fails over if first map rejects.
+{
+  const sockA = fakeSocket();
+  const sockB = fakeSocket();
+  // Wire B's published side-channel messages straight into A's socket.
+  const origSendB = sockB.send.bind(sockB);
+  sockB.send = (msg) => {
+    origSendB(msg);
+    const parsed = JSON.parse(msg);
+    if (parsed.type === 'publish') sockA.emit('message', { data: msg });
+  };
+  const dialUrls = [];
+  let acceptA = null;
+  globalThis.tailcatListen = async ({ derpMapURL, onConnection }) => {
+    if (derpMapURL.includes('primary')) throw new Error('primary down');
+    acceptA = onConnection;
+    return { addr: 'tcSecondaryPeer123456', close() {} };
+  };
+  globalThis.tailcatDial = ({ derpMapURL }) => {
+    dialUrls.push(derpMapURL);
+    let readIdx = 0;
+    let release;
+    return {
+      promise: Promise.resolve({
+        read: () => {
+          readIdx++;
+          if (readIdx === 1) return Promise.resolve(encodeFrame(0x00, new TextEncoder().encode(JSON.stringify({ peerId: 'peer-b' }))));
+          return new Promise((r) => { release = r; });
+        },
+        write: async () => {},
+        close: () => { release?.(null); },
+      }),
+      cancel() {},
+    };
+  };
+  let openedPeer = null;
+  const urls = ['https://127.0.0.1/primary.json', 'https://127.0.0.1/secondary.json'];
+  const tcA = createTailcatFallback({
+    roomId: 'unit-dial-hint',
+    selfId: 'peer-a',
+    mode: 'websocket-signaling',
+    lib: { getRelaySockets: () => ({ ws: sockA }) },
+    derpMapUrls: urls,
+    discoveryTime: () => Date.now(),
+    hasRtcPeer: () => false,
+    onPeerOpen: (id) => { openedPeer = id; },
+    onPeerClose: () => {},
+    onPeerMessage: () => {},
+    onStateChange: () => {},
+    timings: { fallbackDeadlineMs: 500, mapFailoverTimeoutMs: 50, ensureWasmLoaded: async () => {} },
+  });
+  const tcB = createTailcatFallback({
+    roomId: 'unit-dial-hint',
+    selfId: 'peer-b',
+    mode: 'websocket-signaling',
+    lib: { getRelaySockets: () => ({ ws: sockB }) },
+    derpMapUrls: urls,
+    discoveryTime: () => Date.now(),
+    hasRtcPeer: () => false,
+    onPeerOpen: () => {},
+    onPeerClose: () => {},
+    onPeerMessage: () => {},
+    onStateChange: () => {},
+    timings: { fallbackDeadlineMs: 500, mapFailoverTimeoutMs: 50, ensureWasmLoaded: async () => {} },
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  tcB.trigger('peer-a');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(openedPeer, 'peer-b', 'peer-a must dial and link peer-b');
+  assert.equal(dialUrls[0], 'https://127.0.0.1/secondary.json', `dialer must try peer mapIdx (secondary) first, got: ${dialUrls.join(', ')}`);
+  tcA.close();
+  tcB.close();
+  console.log('PASS multi-map dialer honors peer mapIdx hint and connects via secondary');
+}
