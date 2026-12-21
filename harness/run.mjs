@@ -11,7 +11,7 @@ import { createWsRelayServer } from '@trystero-p2p/ws-relay/server';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const OUT = here('./out/');
-const PORT = 8797, RELAY = 8798;
+const PORT = Number(process.env.PORT ?? 8797), RELAY = Number(process.env.RELAY ?? 8798);
 const room = `h${Date.now().toString(36)}`;
 const url = `http://localhost:${PORT}/?signal=ws://localhost:${RELAY}#${room}`;
 

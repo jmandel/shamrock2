@@ -2,7 +2,7 @@
 // hit-testing, animation and drawing decisions live in core.wasm (Rust).
 
 import { agentTools, offerTools } from './agent.js';
-import { loadIceServers, discoveryTime, refreshDiscoveryClock } from './rtc-config.js';
+import { loadNetworkConfig, discoveryTime, refreshDiscoveryClock } from './rtc-config.js';
 import { createConnectionDiagnostics, connectionView } from './diagnostics.js';
 import { watchNostrRelays } from './nostr-health.js';
 import { hubAddress, connectHub, shareAddress } from './hub.js';
@@ -904,7 +904,7 @@ function startAt(room, name, invite) {
 }
 // Links to other tables keep the network this page is on (a private
 // signaling relay, a relay list, test switches), and nothing else.
-const NET_PARAMS = ['signal', 'relays', 'net', 'chaos', 'hub'];
+const NET_PARAMS = ['signal', 'relays', 'net', 'chaos', 'hub', 'derpmap'];
 const netQuery = () => { const q = new URLSearchParams(NET_PARAMS.filter((k) => params.has(k)).map((k) => [k, params.get(k)])).toString(); return q ? `?${q}` : ''; };
 const tableUrl = (room, invite = room === roomId ? invitePayload : recall(`shamrock:${room}:invite`), origin = location.origin) => {
   const q = new URLSearchParams(netQuery());
@@ -1194,28 +1194,76 @@ async function connect() {
   // picks 5 hobby relays by hashing the app id, and when they're down or
   // slow nobody meets until a reload happens to get through; these are
   // large, widely run open relays, all used at once.
-  const turnConfig = await loadIceServers(diagnostics.settings).catch((e) => { console.warn(e.message); return []; });
+  const netCfg = await loadNetworkConfig(diagnostics.settings, { derpOverride: params.get('derpmap') });
+  const turnConfig = netCfg.iceServers;
+  const tailcatCfg = netCfg.tailcat;
   lib.setDiscoveryClock?.(discoveryTime);
   const config = { appId: 'shamrock-p2p', relayConfig: { urls: signal ? [signal] : RELAYS }, turnConfig, rtcPolyfill: diagnostics.PeerConnection };
   const relayHealth = signal ? null : watchNostrRelays(lib.getRelaySockets, diagnostics.event);
-  let room, action, generation = 0;
+  const tailcatMod = tailcatCfg.enabled ? await import('./tailcat-fallback.js') : null;
+  if (!tailcatCfg.enabled) diagnostics.tailcat({ state: 'disabled', activePeers: 0 });
+  const rtcPeers = new Set();
+  const tcPeers = new Set();
+  let room, action, tailcat = null, generation = 0;
+  const peerJoined = (id, via) => {
+    (via === 'tc' ? tcPeers : rtcPeers).add(id);
+    if (via === 'rtc') tailcat?.onRtcPeerJoined(id);
+    stats.connectionError = null;
+    if (!peers.has(id)) joined(id);
+  };
+  const peerLeft = (id, via) => {
+    (via === 'tc' ? tcPeers : rtcPeers).delete(id);
+    if (!rtcPeers.has(id) && !tcPeers.has(id) && peers.has(id)) left(id);
+  };
   const enter = () => {
     const current = ++generation;
-    room = lib.joinRoom(config, roomId, { onJoinError: ({ error }) => {
+    rtcPeers.clear();
+    tcPeers.clear();
+    room = lib.joinRoom(config, roomId, { onJoinError: ({ peerId, error }) => {
       if (current !== generation) return;
       stats.connectionError = error;
       diagnostics.joinError(error);
-      X.set_connection_failed(1);
-      renderUi(true);
+      if (tailcat) {
+        if (!peers.size) { X.set_relay_state(1); renderUi(true); }
+        tailcat.trigger(peerId);
+      } else {
+        X.set_connection_failed(1);
+        renderUi(true);
+      }
     } });
     action = room.makeAction('m');
     action.onMessage = (data, { peerId }) => { if (current === generation) receive(new Uint8Array(data), linkId(peerId)); };
-    room.onPeerJoin = (id) => { if (current === generation) { stats.connectionError = null; joined(id); } };
+    room.onPeerJoin = (id) => { if (current === generation) peerJoined(id, 'rtc'); };
     room.onPeerLeave = (id) => {
       if (current !== generation) return;
-      left(id);
+      peerLeft(id, 'rtc');
       relayHealth?.check();
     };
+    if (tailcatMod) {
+      diagnostics.tailcat({ state: 'idle', activePeers: 0 });
+      tailcat = tailcatMod.createTailcatFallback({
+        roomId,
+        selfId: lib.selfId,
+        mode: signal ? 'websocket-signaling' : 'nostr',
+        lib,
+        derpMapUrl: tailcatCfg.derpMapUrl,
+        discoveryTime,
+        hasRtcPeer: (id) => (id ? rtcPeers.has(id) : rtcPeers.size > 0),
+        onPeerOpen: (id) => { if (current === generation) peerJoined(id, 'tc'); },
+        onPeerClose: (id) => { if (current === generation) peerLeft(id, 'tc'); },
+        onPeerMessage: (u8, id) => { if (current === generation) receive(u8, linkId(id)); },
+        onStateChange: (info) => {
+          if (current !== generation) return;
+          diagnostics.tailcat(info);
+          if (!peers.size) {
+            if (info.state === 'loading' || info.state === 'listening') { X.set_relay_state(1); renderUi(true); }
+            else if (info.state === 'idle') { X.set_relay_state(0); renderUi(true); }
+            else if (info.state === 'failed') { X.set_connection_failed(1); renderUi(true); }
+          }
+        },
+        onEvent: (kind, data) => { if (current === generation) diagnostics.event(kind, data); },
+      });
+    }
     stats.joins++;
     diagnostics.event('room-enter', { generation });
     diagnostics.trackRelays(lib.getRelaySockets);
@@ -1255,18 +1303,27 @@ async function connect() {
   });
   addEventListener('offline', () => relayHealth?.pause());
   const leave = () => {
-    if (!room) return;
+    if (!room && !tailcat) return;
     relayHealth?.pause();
     ++generation;
-    room.leave();
+    tailcat?.close();
+    tailcat = null;
+    room?.leave();
     room = action = null;
+    rtcPeers.clear();
+    tcPeers.clear();
     for (const id of [...peers]) left(id);
   };
   addEventListener('pagehide', leave);
   addEventListener('pageshow', (e) => { if (e.persisted && !room) { enter(); void refreshClock(); } });
   return { send: (u8) => {
-    if (!peers.size || !action) return;
-    void action.send(u8).then(() => { stats.transportPackets++; stats.transportBytes += u8.length; }, () => diagnostics.event('game-send-failed'));
+    if (!peers.size) return;
+    if (rtcPeers.size && action) {
+      void action.send(u8).then(() => { stats.transportPackets++; stats.transportBytes += u8.length; }, () => diagnostics.event('game-send-failed'));
+    }
+    if (tailcat && tailcat.sendMissing(u8, rtcPeers) > 0 && !rtcPeers.size) {
+      stats.transportPackets++; stats.transportBytes += u8.length;
+    }
   } };
 }
 // ?relays=host1,host2 overrides the list (for testing from a phone).

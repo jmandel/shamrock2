@@ -133,6 +133,7 @@ pub extern "C" fn set_links(n: u32) {
     g().app.links = n;
     if n > 0 {
         g().app.connection_failed = false;
+        g().app.relay_connecting = false;
     }
 }
 
@@ -140,6 +141,18 @@ pub extern "C" fn set_links(n: u32) {
 #[no_mangle]
 pub extern "C" fn set_connection_failed(failed: u32) {
     g().app.connection_failed = failed != 0 && g().app.links == 0;
+    if g().app.connection_failed {
+        g().app.relay_connecting = false;
+    }
+}
+
+/// A fallback relay transport is loading or connecting after direct ICE failed.
+#[no_mangle]
+pub extern "C" fn set_relay_state(active: u32) {
+    g().app.relay_connecting = active != 0 && g().app.links == 0;
+    if g().app.relay_connecting {
+        g().app.connection_failed = false;
+    }
 }
 
 /// Solo play from a share link (no table, no connections).

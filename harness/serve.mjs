@@ -8,7 +8,7 @@ import { createWsRelayServer } from '@trystero-p2p/ws-relay/server';
 import { createHub } from './hub.mjs';
 
 const root = fileURLToPath(new URL('../web/', import.meta.url));
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/gzip', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
 const apk = fileURLToPath(new URL('../android/build/shamrock.apk', import.meta.url));
 
 export async function serve({ port = 8787, relayPort = 8788, quiet = false, host = '127.0.0.1' } = {}) {

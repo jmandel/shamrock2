@@ -258,6 +258,8 @@ impl App {
             let others = s.players().iter().any(|&p| Some(p) != self.seat);
             st.hint = if self.connection_failed {
                 vec!["Couldn't connect to the table · try another network".into(), "Couldn't connect · try another network".into(), "Couldn't connect".into()]
+            } else if self.relay_connecting {
+                vec!["Connecting another way…".into(), "Connecting…".into()]
             } else {
                 vec![if others { "Reconnecting to the table…" } else { "Waiting for others" }.into()]
             };

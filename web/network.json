@@ -1,3 +1,6 @@
 {
-  "iceServers": []
+  "iceServers": [],
+  "tailcat": {
+    "derpMapUrl": "https://tailcat.dev/derpmap.json"
+  }
 }

@@ -3,6 +3,9 @@
 let serverClock = null;
 export const discoveryTime = () => serverClock ? serverClock.ms + performance.now() - serverClock.tick : Date.now();
 
+const DEFAULT_DERP_MAP_URL = 'https://tailcat.dev/derpmap.json';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 function sampleClock(response, start, tick) {
   const duration = performance.now() - tick;
   const date = Date.parse(response.headers.get('Date'));
@@ -24,10 +27,33 @@ export async function refreshDiscoveryClock() {
   return clock;
 }
 
-export async function loadIceServers(report = () => {}) {
+function parseTailcatConfig(config, derpOverride) {
+  // Query ?derpmap=... is restricted strictly to loopback for local testing so
+  // a crafted invite URL cannot redirect fallback traffic to an arbitrary server.
+  if (derpOverride) {
+    try {
+      const u = new URL(derpOverride, location.href);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOSTS.has(u.hostname)) {
+        return { enabled: true, derpMapUrl: u.toString() };
+      }
+    } catch {}
+  }
+  if (config?.tailcat === false) return { enabled: false, derpMapUrl: null };
+  if (config?.tailcat && typeof config.tailcat === 'object') {
+    const raw = config.tailcat.derpMapUrl;
+    if (typeof raw === 'string' && /^https?:\/\//.test(raw)) {
+      return { enabled: true, derpMapUrl: raw };
+    }
+    return { enabled: false, derpMapUrl: null };
+  }
+  return { enabled: false, derpMapUrl: null };
+}
+
+export async function loadNetworkConfig(report = () => {}, { derpOverride = null } = {}) {
   serverClock = null;
   let stage = 'configuration';
   let clock = { clockOffsetMs: null, clockUncertaintyMs: null, discoveryClock: 'device' };
+  let tailcat = { enabled: false, derpMapUrl: null };
   const get = async (url) => {
     const start = Date.now(), tick = performance.now();
     const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
@@ -42,6 +68,7 @@ export async function loadIceServers(report = () => {}) {
   };
   try {
     const config = await get(new URL('./network.json', import.meta.url));
+    tailcat = parseTailcatConfig(config, derpOverride);
     if (config.iceServersUrl) stage = 'credentials';
     const data = config.iceServersUrl ? await get(new URL(config.iceServersUrl, import.meta.url)) : config;
     const servers = Array.isArray(data) ? data : data.iceServers;
@@ -50,10 +77,17 @@ export async function loadIceServers(report = () => {}) {
       return !Array.isArray(urls) || !urls.length || urls.some((url) => typeof url !== 'string' || !/^stuns?:|^turns?:/.test(url))
         || (urls.some((url) => /^turns?:/.test(url)) && (typeof server.username !== 'string' || typeof server.credential !== 'string'));
     })) throw new Error('Invalid connection relay settings');
-    report({ state: 'loaded', source: stage, turnServers: servers.filter((s) => [s.urls].flat().some((url) => /^turns?:/.test(url))).length, ...clock });
-    return servers;
+    report({ state: 'loaded', source: stage, turnServers: servers.filter((s) => [s.urls].flat().some((url) => /^turns?:/.test(url))).length, tailcatEnabled: tailcat.enabled, ...clock });
+    return { iceServers: servers, tailcat };
   } catch (error) {
-    report({ state: 'failed', source: stage, status: error.status ?? null, turnServers: 0, ...clock });
-    throw error;
+    report({ state: 'failed', source: stage, status: error.status ?? null, turnServers: 0, tailcatEnabled: tailcat.enabled, ...clock });
+    return { iceServers: [], tailcat };
   }
 }
+
+export async function loadIceServers(report = () => {}) {
+  const { iceServers } = await loadNetworkConfig(report);
+  return iceServers;
+}
+
+export { DEFAULT_DERP_MAP_URL };
