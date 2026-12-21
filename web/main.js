@@ -5,6 +5,7 @@ import { agentTools, offerTools } from './agent.js';
 import { loadNetworkConfig, discoveryTime, refreshDiscoveryClock } from './rtc-config.js';
 import { createConnectionDiagnostics, connectionView } from './diagnostics.js';
 import { createRelayFallback } from './relay-fallback.js';
+import { createMailboxSync } from './mailbox.js';
 import { hubAddress, connectHub, shareAddress } from './hub.js';
 import { openHubInvite } from './hub-invite.js';
 
@@ -135,6 +136,7 @@ function paint(n, target = canvas, cmds = X.cmd_ptr(), strs = X.str_ptr(), camer
 
 const stats = { joins: 0, sentPackets: 0, sentBytes: 0, transportPackets: 0, transportBytes: 0, recvPackets: 0, recvBytes: 0, frameMs: [], presses: 0, paints: 0 };
 let net = null;
+let mailbox = null;
 
 let toastTimer = 0;
 /** A one-line notice; `action` = [label, onclick] adds a button to it. */
@@ -163,7 +165,10 @@ function drainOutbox() {
     p += 5 + n;
     if (kind === 1) {
       stats.sentPackets++; stats.sentBytes += n;
-      if (!chaos?.cut) net?.send(body);
+      if (!chaos?.cut) {
+        net?.send(body);
+        mailbox?.notifyLocalChange();
+      }
     } else if (kind === 2) {
       const b = new DataView(body.buffer, body.byteOffset, body.byteLength);
       const [x, y, w, h, angle] = [1, 5, 9, 13, 17].map((o) => b.getFloat32(o, true));
@@ -1256,6 +1261,26 @@ async function connect() {
     stats.joins++;
     diagnostics.event('room-enter', { generation });
     diagnostics.trackRelays(lib.getRelaySockets);
+    mailbox?.close();
+    mailbox = createMailboxSync({
+      signalUrl: netCfg.signalUrl,
+      roomId,
+      selfId: lib.selfId,
+      protocol: X.protocol(),
+      getSnapshot: () => scratchBytes(X.snapshot()),
+      applySnapshot: (u8, ver) => {
+        if (current !== generation || chaos?.cut) return false;
+        const ok = !!X.restore(writeInbox(u8), ver);
+        if (ok) {
+          drainOutbox();
+          renderUi(true);
+          saveTable();
+        }
+        return ok;
+      },
+      getRelaySockets: lib.getRelaySockets,
+      onEvent: (kind, data) => { if (current === generation) diagnostics.event(kind, data); },
+    });
   };
   enter();
   let clockPending = false, clockSuspect = false;
@@ -1281,8 +1306,10 @@ async function connect() {
   });
   addEventListener('online', () => { void refreshClock(); });
   const leave = () => {
-    if (!room && !relayFallback) return;
+    if (!room && !relayFallback && !mailbox) return;
     ++generation;
+    mailbox?.close();
+    mailbox = null;
     relayFallback?.close();
     relayFallback = null;
     room?.leave();
@@ -1338,6 +1365,7 @@ function saveTable() {
       toast("This browser couldn't save your game. Keep this tab open until you've connected with the others.", 20000);
       saveWarning = true;
     }
+    mailbox?.notifyLocalChange();
   }
 }
 if (!solo && !home && !inviteError) {

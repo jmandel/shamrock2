@@ -32,7 +32,10 @@ func testConfig() config {
 }
 
 func TestSignalGuardsAndPubSub(t *testing.T) {
-	h := newHub(testConfig())
+	h, err := newHub(testConfig())
+	if err != nil {
+		t.Fatalf("newHub: %v", err)
+	}
 	ts := httptest.NewServer(h.handler())
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/signal"

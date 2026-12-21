@@ -42,6 +42,9 @@ type config struct {
 	WriteTimeout     time.Duration
 	PingInterval     time.Duration
 	TrustProxy       bool
+	DataDir          string
+	MailboxMaxRooms  int
+	MailboxTTL       time.Duration
 }
 
 func configFromEnv() (config, error) {
@@ -60,6 +63,9 @@ func configFromEnv() (config, error) {
 		WriteTimeout:     envDuration("WRITE_TIMEOUT", 15*time.Second),
 		PingInterval:     envDuration("PING_INTERVAL", 30*time.Second),
 		TrustProxy:       envBool("TRUST_PROXY", true),
+		DataDir:          envStr("DATA_DIR", ""),
+		MailboxMaxRooms:  envInt("MAILBOX_MAX_ROOMS", 2048),
+		MailboxTTL:       envDuration("MAILBOX_TTL", 30*24*time.Hour),
 	}
 	if len(cfg.AllowedOrigins) == 0 {
 		return cfg, errors.New("ALLOWED_ORIGINS must contain at least one origin")
@@ -125,6 +131,7 @@ type client struct {
 type hub struct {
 	cfg     config
 	origins originMatcher
+	mailbox *mailboxStore
 
 	mu          sync.Mutex
 	total       int
@@ -134,14 +141,24 @@ type hub struct {
 	activeConns map[*client]struct{}
 }
 
-func newHub(cfg config) *hub {
+func newHub(cfg config) (*hub, error) {
+	mb, err := newMailboxStore(mailboxConfig{
+		DataDir:       cfg.DataDir,
+		MaxRooms:      cfg.MailboxMaxRooms,
+		MaxEntryBytes: int(cfg.MaxMsgBytes),
+		TTL:           cfg.MailboxTTL,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &hub{
 		cfg:         cfg,
 		origins:     newOriginMatcher(cfg.AllowedOrigins),
+		mailbox:     mb,
 		perIP:       make(map[string]int),
 		topics:      make(map[string]map[*client]struct{}),
 		activeConns: make(map[*client]struct{}),
-	}
+	}, nil
 }
 
 func (h *hub) acquire(ip string) (release func(), status int, reason string) {
@@ -282,6 +299,7 @@ func (h *hub) closeAll() {
 func (h *hub) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/signal", h.serveSignal)
+	mux.HandleFunc("/mailbox/", h.serveMailbox)
 	mux.HandleFunc("/healthz", h.serveHealthz)
 	return mux
 }
@@ -295,11 +313,13 @@ func (h *hub) serveHealthz(w http.ResponseWriter, r *http.Request) {
 		ActiveClients int  `json:"activeClients"`
 		MaxClients    int  `json:"maxClients"`
 		ActiveTopics  int  `json:"activeTopics"`
+		MailboxRooms  int  `json:"mailboxRooms"`
 	}{
 		OK:            true,
 		ActiveClients: clients,
 		MaxClients:    h.cfg.MaxClients,
 		ActiveTopics:  topics,
+		MailboxRooms:  h.mailbox.roomCount(),
 	})
 }
 
@@ -513,7 +533,25 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	h := newHub(cfg)
+	h, err := newHub(cfg)
+	if err != nil {
+		log.Fatalf("hub: %v", err)
+	}
+	// Periodically prune expired mailbox rooms.
+	pruneStop := make(chan struct{})
+	go func() {
+		t := time.NewTicker(1 * time.Hour)
+		defer t.Stop()
+		for {
+			select {
+			case <-pruneStop:
+				return
+			case now := <-t.C:
+				h.mailbox.pruneExpired(now)
+			}
+		}
+	}()
+	defer close(pruneStop)
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           h.handler(),
