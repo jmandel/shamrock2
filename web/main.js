@@ -4,7 +4,7 @@
 import { agentTools, offerTools } from './agent.js';
 import { loadNetworkConfig, discoveryTime, refreshDiscoveryClock } from './rtc-config.js';
 import { createConnectionDiagnostics, connectionView } from './diagnostics.js';
-import { watchNostrRelays } from './nostr-health.js';
+import { createRelayFallback } from './relay-fallback.js';
 import { hubAddress, connectHub, shareAddress } from './hub.js';
 import { openHubInvite } from './hub-invite.js';
 
@@ -904,7 +904,7 @@ function startAt(room, name, invite) {
 }
 // Links to other tables keep the network this page is on (a private
 // signaling relay, a relay list, test switches), and nothing else.
-const NET_PARAMS = ['signal', 'relays', 'net', 'chaos', 'hub', 'derpmap'];
+const NET_PARAMS = ['signal', 'net', 'chaos', 'hub'];
 const netQuery = () => { const q = new URLSearchParams(NET_PARAMS.filter((k) => params.has(k)).map((k) => [k, params.get(k)])).toString(); return q ? `?${q}` : ''; };
 const tableUrl = (room, invite = room === roomId ? invitePayload : recall(`shamrock:${room}:invite`), origin = location.origin) => {
   const q = new URLSearchParams(netQuery());
@@ -1149,7 +1149,7 @@ $('homeMenuBtn').onclick = () => goTo('');
 const peers = new Set();
 const diagnostics = createConnectionDiagnostics({
   room: roomId, protocol: X.protocol(),
-  mode: home || solo ? 'inactive' : params.get('net') === 'local' ? 'local' : hub ? 'hub' : params.has('signal') ? 'websocket-signaling' : 'nostr',
+  mode: home || solo ? 'inactive' : params.get('net') === 'local' ? 'local' : hub ? 'hub' : 'websocket-signaling',
   sample: () => {
     const s = ui();
     return { connectedPeers: peers.size, seated: s.seated, phase: s.phase, round: s.round,
@@ -1188,44 +1188,36 @@ async function connect() {
       joined, left: (id) => left(id), receive: (u8, from) => receive(u8, linkId(from)),
     });
   }
-  const signal = params.get('signal');
-  const lib = signal ? await import('./vendor/trystero-ws.js') : await import('./vendor/trystero-nostr.js');
-  // Players find each other through public Nostr relays. Trystero's default
-  // picks 5 hobby relays by hashing the app id, and when they're down or
-  // slow nobody meets until a reload happens to get through; these are
-  // large, widely run open relays, all used at once.
-  const netCfg = await loadNetworkConfig(diagnostics.settings, { derpOverride: params.get('derpmap') });
+  const lib = await import('./vendor/trystero-ws.js');
+  const netCfg = await loadNetworkConfig(diagnostics.settings, { signalOverride: params.get('signal') });
   const turnConfig = netCfg.iceServers;
-  const tailcatCfg = netCfg.tailcat;
   lib.setDiscoveryClock?.(discoveryTime);
-  const config = { appId: 'shamrock-p2p', relayConfig: { urls: signal ? [signal] : RELAYS }, turnConfig, rtcPolyfill: diagnostics.PeerConnection };
-  const relayHealth = signal ? null : watchNostrRelays(lib.getRelaySockets, diagnostics.event);
-  const tailcatMod = tailcatCfg.enabled ? await import('./tailcat-fallback.js') : null;
-  if (!tailcatCfg.enabled) diagnostics.tailcat({ state: 'disabled', activePeers: 0 });
+  const config = { appId: 'shamrock-p2p', relayConfig: { urls: [netCfg.signalUrl] }, turnConfig, rtcPolyfill: diagnostics.PeerConnection };
+  if (!netCfg.relayFallback) diagnostics.relayFallback({ state: 'disabled', activePeers: 0 });
   const rtcPeers = new Set();
-  const tcPeers = new Set();
-  let room, action, tailcat = null, generation = 0;
+  const relayPeers = new Set();
+  let room, action, relayFallback = null, generation = 0;
   const peerJoined = (id, via) => {
-    (via === 'tc' ? tcPeers : rtcPeers).add(id);
-    if (via === 'rtc') tailcat?.onRtcPeerJoined(id);
+    (via === 'relay' ? relayPeers : rtcPeers).add(id);
+    if (via === 'rtc') relayFallback?.onRtcPeerJoined(id);
     stats.connectionError = null;
     if (!peers.has(id)) joined(id);
   };
   const peerLeft = (id, via) => {
-    (via === 'tc' ? tcPeers : rtcPeers).delete(id);
-    if (!rtcPeers.has(id) && !tcPeers.has(id) && peers.has(id)) left(id);
+    (via === 'relay' ? relayPeers : rtcPeers).delete(id);
+    if (!rtcPeers.has(id) && !relayPeers.has(id) && peers.has(id)) left(id);
   };
   const enter = () => {
     const current = ++generation;
     rtcPeers.clear();
-    tcPeers.clear();
+    relayPeers.clear();
     room = lib.joinRoom(config, roomId, { onJoinError: ({ peerId, error }) => {
       if (current !== generation) return;
       stats.connectionError = error;
       diagnostics.joinError(error);
-      if (tailcat) {
+      if (relayFallback) {
         if (!peers.size) { X.set_relay_state(1); renderUi(true); }
-        tailcat.trigger(peerId);
+        relayFallback.trigger(peerId);
       } else {
         X.set_connection_failed(1);
         renderUi(true);
@@ -1237,28 +1229,24 @@ async function connect() {
     room.onPeerLeave = (id) => {
       if (current !== generation) return;
       peerLeft(id, 'rtc');
-      relayHealth?.check();
     };
-    if (tailcatMod) {
-      diagnostics.tailcat({ state: 'idle', activePeers: 0 });
-      tailcat = tailcatMod.createTailcatFallback({
+    if (netCfg.relayFallback) {
+      diagnostics.relayFallback({ state: 'idle', activePeers: 0 });
+      relayFallback = createRelayFallback({
         roomId,
         selfId: lib.selfId,
-        mode: signal ? 'websocket-signaling' : 'nostr',
         lib,
-        derpMapUrl: tailcatCfg.derpMapUrl,
-        derpMapUrls: tailcatCfg.derpMapUrls,
         discoveryTime,
         hasRtcPeer: (id) => (id ? rtcPeers.has(id) : rtcPeers.size > 0),
-        onPeerOpen: (id) => { if (current === generation) peerJoined(id, 'tc'); },
-        onPeerClose: (id) => { if (current === generation) peerLeft(id, 'tc'); },
+        onPeerOpen: (id) => { if (current === generation) peerJoined(id, 'relay'); },
+        onPeerClose: (id) => { if (current === generation) peerLeft(id, 'relay'); },
         onPeerMessage: (u8, id) => { if (current === generation) receive(u8, linkId(id)); },
         onStateChange: (info) => {
           if (current !== generation) return;
-          diagnostics.tailcat(info);
+          diagnostics.relayFallback(info);
           if (!peers.size) {
-            if (info.state === 'loading' || info.state === 'listening') { X.set_relay_state(1); renderUi(true); }
-            else if (info.state === 'idle') { X.set_relay_state(0); renderUi(true); }
+            if (info.state === 'connecting') { X.set_relay_state(1); renderUi(true); }
+            else if (info.state === 'idle' || info.state === 'active') { X.set_relay_state(0); renderUi(true); }
             else if (info.state === 'failed') { X.set_connection_failed(1); renderUi(true); }
           }
         },
@@ -1268,7 +1256,6 @@ async function connect() {
     stats.joins++;
     diagnostics.event('room-enter', { generation });
     diagnostics.trackRelays(lib.getRelaySockets);
-    if (document.visibilityState === 'visible' && navigator.onLine) relayHealth?.resume();
   };
   enter();
   let clockPending = false, clockSuspect = false;
@@ -1280,39 +1267,28 @@ async function connect() {
     catch { diagnostics.event('clock-refresh-failed'); }
     finally { clockPending = false; }
   };
-  // Some browsers pause their monotonic clock during system sleep. Resample
-  // after foregrounding, reconnecting, or a wall/monotonic clock discontinuity.
   if (lib.setDiscoveryClock) setInterval(() => {
     const wall = Date.now(), tick = performance.now();
     if (Math.abs((wall - clockWall) - (tick - clockTick)) > 5000) clockSuspect = true;
     clockWall = wall; clockTick = tick;
     if (clockSuspect && document.visibilityState === 'visible') void refreshClock();
   }, 5000);
-  // Trystero retries announcements, sockets and failed peer connections.
-  // Leaving every 12 seconds cancelled ICE negotiation before its own timeout
-  // and suppressed the useful "found a peer, couldn't connect" error.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && navigator.onLine) {
       lib.resumeRelayReconnection?.();
-      relayHealth?.resume();
       void refreshClock();
-    } else relayHealth?.pause();
+    }
   });
-  addEventListener('online', () => {
-    if (document.visibilityState === 'visible') relayHealth?.resume();
-    void refreshClock();
-  });
-  addEventListener('offline', () => relayHealth?.pause());
+  addEventListener('online', () => { void refreshClock(); });
   const leave = () => {
-    if (!room && !tailcat) return;
-    relayHealth?.pause();
+    if (!room && !relayFallback) return;
     ++generation;
-    tailcat?.close();
-    tailcat = null;
+    relayFallback?.close();
+    relayFallback = null;
     room?.leave();
     room = action = null;
     rtcPeers.clear();
-    tcPeers.clear();
+    relayPeers.clear();
     for (const id of [...peers]) left(id);
   };
   addEventListener('pagehide', leave);
@@ -1322,14 +1298,11 @@ async function connect() {
     if (rtcPeers.size && action) {
       void action.send(u8).then(() => { stats.transportPackets++; stats.transportBytes += u8.length; }, () => diagnostics.event('game-send-failed'));
     }
-    if (tailcat && tailcat.sendMissing(u8, rtcPeers) > 0 && !rtcPeers.size) {
+    if (relayFallback && relayFallback.sendMissing(u8, rtcPeers) > 0 && !rtcPeers.size) {
       stats.transportPackets++; stats.transportBytes += u8.length;
     }
   } };
 }
-// ?relays=host1,host2 overrides the list (for testing from a phone).
-const RELAYS = params.get('relays')?.split(',').map((h) => (h.includes('://') ? h : `wss://${h}`))
-  ?? ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://nostr.mom', 'wss://relay.snort.social', 'wss://offchain.pub'];
 
 // ---- this table, kept on the device -------------------------------------------
 

@@ -14,8 +14,6 @@ VERSION_NAME=${VERSION_NAME:-$(git rev-parse --short HEAD)}
   -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -validity 10000
 rm -rf build && mkdir -p build/assets/web build/classes build/dex
 cp -r ../web/. build/assets/web/
-# Offline hub APK never uses WebRTC or tailcat; keep the APK small.
-rm -rf build/assets/web/vendor/tailcat
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/unsigned.apk -I "$PLAT" --manifest AndroidManifest.xml build/res.zip -A build/assets \
   --min-sdk-version 26 --target-sdk-version 35 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \

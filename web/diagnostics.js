@@ -31,8 +31,8 @@ export function createConnectionDiagnostics({ room, mode, protocol, sample }) {
   let roomTag = 'pending', stateTag = null, stateValue = null, nextAttempt = 0;
   let socketSource = null, saveTimer = null, polling = false;
   let lastReceived = null, received = 0, discovered = 0;
-  let settings = { state: 'loading', turnServers: 0, tailcatEnabled: false }, fatal = null, mismatch = false;
-  let tailcat = { state: 'disabled', activePeers: 0, dials: 0, accepted: 0, errors: 0, loadMs: null, lastError: null };
+  let settings = { state: 'loading', turnServers: 0, relayFallback: true }, fatal = null, mismatch = false;
+  let relayFallback = { state: 'disabled', activePeers: 0, packetsSent: 0, packetsReceived: 0 };
   let lastSample = {};
   const elapsed = () => Math.round(performance.now() - startedTick);
   const event = (kind, data = {}) => {
@@ -58,7 +58,7 @@ export function createConnectionDiagnostics({ room, mode, protocol, sample }) {
       schema: 1, client: VERSION, protocol, session, startedAt: new Date(started).toISOString(),
       capturedAt: new Date().toISOString(), elapsedMs: elapsed(), roomTag, mode,
       browser: navigator.userAgent, online: navigator.onLine, visibility: document.visibilityState,
-      settings, tailcat, fatal, protocolMismatch: mismatch, discovered,
+      settings, relayFallback, fatal, protocolMismatch: mismatch, discovered,
       app: { ...app, stateTag, lastReceivedAgoMs: lastReceived === null ? null : elapsed() - lastReceived },
       relays: [...sockets.values()].map(({ socket, ...row }) => ({ ...row, state: ['connecting', 'open', 'closing', 'closed'][socket.readyState] })),
       attempts: [...attempts.values()].map(({ pc, ...row }) => row), events: events.slice(),
@@ -200,7 +200,7 @@ export function createConnectionDiagnostics({ room, mode, protocol, sample }) {
     PeerConnection, event,
     trackRelays(source) { socketSource = source; observeSockets(); },
     settings(value) { settings = value; event('ice-settings', value); },
-    tailcat(value) { tailcat = { ...tailcat, ...value }; },
+    relayFallback(value) { relayFallback = { ...relayFallback, ...value }; },
     clock(value) { settings = { ...settings, ...value }; event('discovery-clock', value); },
     failed(error) { fatal = errorName(error); event('startup-failed', { error: fatal }); },
     joinError(error) { event('join-error', { category: /after exchanging SDP/.test(error) ? 'route-failed' : /password/.test(error) ? 'password' : 'other' }); },
@@ -216,8 +216,8 @@ export function connectionView(report) {
   const active = report.attempts.filter((a) => a.state === 'connected');
   const turn = active.filter((a) => a.path?.kind === 'turn').length;
   const direct = active.filter((a) => a.path?.kind === 'direct').length;
-  const tcPeers = report.tailcat?.activePeers || 0;
-  const tcState = report.tailcat?.state || 'disabled';
+  const relayPeers = report.relayFallback?.activePeers || 0;
+  const relayState = report.relayFallback?.state || 'disabled';
   const open = report.relays.filter((r) => r.state === 'open').length;
   const accepted = report.relays.reduce((n, r) => n + (r.accepted || 0), 0);
   const rejected = report.relays.reduce((n, r) => n + Math.max(0, r.rejections - (r.reasons?.duplicate || 0)), 0);
@@ -236,7 +236,7 @@ export function connectionView(report) {
   else if (report.mode === 'local') { headline = 'Waiting for another tab'; advice = 'This test mode only connects tabs in the same browser.'; }
   else if (clockWrong && report.settings.discoveryClock !== 'server') { headline = 'The device clock may be preventing discovery'; advice = 'Set this device’s date and time automatically, then reload. Discovery messages are timestamped.'; }
   else if (!open && report.elapsedMs > 10000) { headline = 'Cannot reach room discovery'; advice = 'Keep this screen open on both devices, then copy a report from each.'; }
-  else if (report.discovered && (tcState === 'loading' || tcState === 'listening')) { headline = 'Connecting via fallback relay…'; advice = 'Direct connection failed; establishing an encrypted relay link. Keep both screens open.'; }
+  else if (report.discovered && relayState === 'connecting') { headline = 'Connecting via fallback relay…'; advice = 'Direct connection failed; establishing an encrypted relay link. Keep both screens open.'; }
   else if (report.discovered) { headline = 'Found another device; no game connection'; advice = 'The connection may still be negotiating, or the network may be blocking it. Copy a report from both devices.'; }
   else if (rejected && !accepted) { headline = 'Discovery messages are being rejected'; advice = 'The relay sockets opened, but no outgoing discovery messages have been accepted. Copy this report from both devices.'; }
   else { headline = 'No other device found yet'; advice = 'Open the exact same invite link on each device and keep both pages visible. Compare the room code below.'; }
@@ -245,9 +245,9 @@ export function connectionView(report) {
     ['Discovery', report.mode === 'local' ? 'Same-browser tabs' : report.mode === 'hub' ? `Host phone ${report.app.hubOpen ? 'connected' : 'not reachable'}` : `${open} of ${report.relays.length} relay sockets open`],
     ...(report.mode === 'nostr' ? [['Discovery messages', `${accepted} accepted · ${Math.max(0, rejected)} rejected`]] : []),
     ['Device clock', !Number.isFinite(offset) ? 'Server comparison unavailable' : clockWrong ? `${Math.round(Math.abs(offset) / 1000)} seconds ${offset < 0 ? 'ahead of' : 'behind'} server${report.settings.discoveryClock === 'server' ? ' · discovery corrected' : ''}` : 'Close to server time'],
-    ['Connection route', connected ? `${direct} direct · ${turn} TURN${tcPeers ? ` · ${tcPeers} tailcat` : ''}${connected > direct + turn + tcPeers ? ` · ${connected - direct - turn - tcPeers} checking` : ''}` : 'No active connection'],
+    ['Connection route', connected ? `${direct} direct · ${turn} TURN${relayPeers ? ` · ${relayPeers} relay` : ''}${connected > direct + turn + relayPeers ? ` · ${connected - direct - turn - relayPeers} checking` : ''}` : 'No active connection'],
     ['TURN fallback', report.settings.state === 'failed' ? 'Settings failed to load' : report.settings.state === 'loading' ? 'Loading settings…' : report.settings.turnServers ? `Configured${turn ? ' · in use' : ' · not in use'}` : 'Not configured'],
-    ['Relay fallback', tcState === 'disabled' ? 'Disabled' : tcState === 'idle' ? 'Ready (lazy)' : tcState === 'loading' ? 'Loading…' : tcState === 'failed' ? 'Failed' : tcPeers ? `Active · ${tcPeers} ${tcPeers === 1 ? 'peer' : 'peers'}` : 'Listening…'],
+    ['Relay fallback', relayState === 'disabled' ? 'Disabled' : relayState === 'idle' ? 'Ready' : relayState === 'connecting' ? 'Connecting…' : relayState === 'failed' ? 'Failed' : `Active · ${relayPeers} ${relayPeers === 1 ? 'peer' : 'peers'}`],
     ['Game packets', `${report.app.sentPackets || 0} sent · ${report.app.receivedPackets || 0} received`],
     ['Last game data', report.app.lastReceivedAgoMs === null ? 'None received' : `${Math.floor(report.app.lastReceivedAgoMs / 1000)} seconds ago`],
     ['Game state code', report.app.stateTag || 'Checking…'],

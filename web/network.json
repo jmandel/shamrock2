@@ -1,9 +1,5 @@
 {
+  "signalUrl": "wss://shamrock2-derp.fly.dev/signal",
   "iceServers": [],
-  "tailcat": {
-    "derpMapUrls": [
-      "https://shamrock2-derp.fly.dev/derpmap.json",
-      "https://tailcat.dev/derpmap.json"
-    ]
-  }
+  "relayFallback": true
 }
