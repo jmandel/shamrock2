@@ -7,7 +7,7 @@ import { serve } from '../serve.mjs';
 
 const PORT = 8921, RELAY = 8922, room = `tools-${Date.now().toString(36)}`;
 const srv = await serve({ port: PORT, relayPort: RELAY, quiet: true });
-const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 const fails = [];
 const check = (ok, what, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok ? '' : ` — ${detail}`}`); if (!ok) fails.push(what); };
 const until = async (fn, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 150)); } return false; };

@@ -10,7 +10,7 @@ const url = `http://localhost:${PORT}/?signal=ws://localhost:${RELAY}#${room}`;
 const OUT = new URL('./out/long/', import.meta.url).pathname;
 await (await import('node:fs/promises')).mkdir(OUT, { recursive: true });
 await serve({ port: PORT, relayPort: RELAY, quiet: true });
-const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 const names = ['Bartholomew Wigglesworth', 'WWWWWWWWWWWWWWWWWWWWWWWW', 'Maximiliana Rosencrantz'];
 const ps = [];
 for (const n of names) {
@@ -59,6 +59,7 @@ await A.click('#alt');
 await Promise.all(ps.map((p) => p.waitForFunction(() => window.__cl.digest().phase.startsWith('guessing'))));
 await shot('6-guessing', 2);
 for (let k = 0; k < 3; k++) await shot(`7-guessing-view${k}`, k);
+await C.click('#alt'); // Guess with group
 // Each clover in turn (picked from the status), seen by someone who isn't its writer.
 const n = await A.evaluate(() => window.__cl.digest().puzzles.length);
 for (let i = 1; i < n; i++) {

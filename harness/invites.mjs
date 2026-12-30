@@ -234,7 +234,7 @@ try {
   await live[0].waitForFunction(() => window.__cl.ui().name === 'Ana' && window.__cl.ui().strip.go?.label === 'Add my clover');
   assert.equal((await table(live[0])).clover.clues.top, 'Ana top');
   await write(live[0], 'Ana', ['bottom', 'left']);
-  await live[0].click('#go');
+  await live[0].click('#submit button:nth-child(2)');
   await Promise.all(live.map((p) => p.waitForFunction(() => window.__cl.ui().phase === 'guessing' && window.__cl.ui().n === 3)));
   await agree(live);
   for (const p of live) {
@@ -255,7 +255,7 @@ try {
   await choose(live[3], 'Dee');
   await live[3].waitForFunction(() => window.__cl.ui().strip.go?.label === 'Add my clover');
   await write(live[3], 'Dee');
-  await live[3].click('#go');
+  await live[3].click('#submit button:nth-child(2)');
   await Promise.all(live.map((p) => p.waitForFunction(() => window.__cl.ui().phase === 'guessing' && window.__cl.ui().n === 4)));
   await agree(live);
   for (const p of live) {

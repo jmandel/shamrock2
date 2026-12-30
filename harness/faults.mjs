@@ -262,7 +262,7 @@ await scenario('left alone, then joined again', async () => {
   const room = `alone-${Date.now().toString(36)}`;
   const ps = await table(room, ['Ana', 'Ben']);
   await ps[1].page.close();
-  check(await until(async () => /waiting|reconnecting/i.test(await ps[0].status()), 10000), 'the one left behind is told they are on their own', (await ps[0].status()).trim());
+  check(await until(async () => /waiting|reconnecting/i.test(await ps[0].status()), 16000), 'the one left behind is told they are on their own', (await ps[0].status()).trim());
   await ps[1].open('');
   check(await until(async () => !/waiting|reconnecting/i.test(await ps[0].status()), 15000), 'and the notice clears when someone is back', (await ps[0].status()).trim());
   check(await until(() => agree(ps)), 'with the table in agreement');

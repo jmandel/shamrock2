@@ -22,7 +22,7 @@ await rm(`${OUT}events.jsonl`, { force: true });
 const log = async (who, msg) => { const line = `${new Date().toISOString().slice(11, 19)} ${who}: ${msg}`; console.log(line); await appendFile(LOG, line + '\n'); };
 
 const srv = await serve({ port: PORT, relayPort: RELAY, quiet: true });
-const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 const url = `http://localhost:${PORT}/?signal=ws://localhost:${RELAY}#${room}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Table talk: what the players say to each other, as on the call people have

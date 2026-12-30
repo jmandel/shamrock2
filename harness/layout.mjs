@@ -23,7 +23,7 @@ const OUT = new URL('./out/layout/', import.meta.url).pathname;
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 await serve({ port: PORT, relayPort: RELAY, quiet: true });
-const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 20000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await fn()) return true; } catch {} await sleep(150); } return false; };
 const ROOM = 'the-extraordinarily-long-table-x'.slice(0, 32);
