@@ -41,6 +41,6 @@ The best clues usually join the two words through *different* kinds of link (a p
    - If you can't find any reason they avoided the obvious clue, **seriously reconsider** the pair: maybe X points at a different pair.
 3. **Check both sides of every corner.** A card in spot 0 must make sense with the top clue (via its top word) *and* the left clue (via its left word), in one of its four turns. Write out the two outward words for the turn you choose.
 4. **Find the decoys.** Some cards don't belong. A card none of whose adjacent word pairs fits any clue well is probably a decoy — leave it in the tray.
-5. **Use feedback.** After a Guess, correct spots stay; bounced cards were wrong in card, spot, or turn. Treat solved spots as fixed anchors: their outward words are now known halves of the neighbouring clues, which narrows the other spots a lot.
+5. **Use feedback.** After a Guess, correct spots lock; cards marked ✗ (rejectedHere) stay where they are and were wrong in card, spot, or turn. Move or turn them before the next Guess. Treat solved spots as fixed anchors: their outward words are now known halves of the neighbouring clues, which narrows the other spots a lot.
 6. **Don't overthink simple clues.** Most writers choose the straightforward link. Look for hidden meanings only when the obvious reading fails a corner check.
 7. **Write your reasoning down** before each Guess: for every spot, the card, its turn, its two outward words, and why each fits its clue.

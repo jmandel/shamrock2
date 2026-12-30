@@ -49,7 +49,7 @@ const seatedEverywhere = async (ps, n) => (await Promise.all(live(ps).map((p) =>
 const writeAll = async (p, word, submit = true) => {
   await until(async () => (await p.table()).phase === 'writing', 10000); // the deal reaches this screen first
   for (const leaf of ['top', 'right', 'bottom', 'left']) await p.tool('write_clue', { leaf, text: `${word} ${leaf}` });
-  if (submit) await p.tool('submit_clover');
+  if (submit) await p.tool('submit_clover', { decoys: 1 });
 };
 async function table(room, names) {
   const ps = [];
@@ -102,7 +102,7 @@ await scenario('a phone in a tunnel: cut off with its connections still up', asy
   check(await until(() => agree(ps), 20000), 'once back, every screen agrees again', `${((Date.now() - t0) / 1000).toFixed(1)} s`);
   const view = await ana.tool('get_table');
   check(view.readyCount === 2 && view.phase === 'writing', "Ana sees Cy's table as it is (two submitted, Cy still writing)", JSON.stringify({ phase: view.phase, ready: view.readyCount }));
-  await cy.tool('submit_clover');
+  await cy.tool('submit_clover', { decoys: 1 });
   check(await until(async () => (await Promise.all(ps.map((p) => p.table()))).every((t) => t.phase === 'guessing')), 'Cy submits and guessing starts everywhere');
   await done(ps);
 });

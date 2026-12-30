@@ -81,6 +81,7 @@ async function open(label, viewport = { width: 1280, height: 860 }) {
       await page.click('#joinBtn');
     },
     go: async () => { await page.click('#go'); if (await page.locator('#dealSheet.open').count()) await page.click('#dealConfirm'); },
+    submit: (decoys) => page.click(`#submit button:nth-child(${decoys + 1})`),
     waitGoEnabled: () => page.waitForFunction(() => !document.getElementById('go').disabled && !document.getElementById('go').hidden),
   };
   return P;
@@ -239,16 +240,15 @@ try {
       await p.page.keyboard.type(`${w}${k}`);
       await p.page.keyboard.press('Enter');
     }
-    if (k === 1) await p.page.click('#decUp'); // Ben bids 2 decoys
-    await p.waitGoEnabled();
+    await p.page.waitForSelector('#submit', { state: 'visible' });
     pressCounts.push([(await p.presses()) - p0, k]);
-    if (k !== 4) await p.go(); // Eve holds back
+    if (k !== 4) await p.submit(k === 1 ? 2 : 1); // Ben bids 2 decoys; Eve holds back
   }));
   await A.page.screenshot({ path: `${OUT}1-writing-ready.png` });
   await E.page.screenshot({ path: `${OUT}1-writing-phone.png` });
-  const plain = pressCounts.filter(([, k]) => k !== 1).map(([n]) => n + 1);
+  const plain = pressCounts.map(([n]) => n + 1);
   metric('presses_to_write_and_ready', Math.max(...plain));
-  gate('a clover takes ≤ 6 presses (leaf, 4× Enter, Ready)', Math.max(...plain) <= 6, plain.join(','));
+  gate('a clover takes ≤ 6 presses (leaf, 4× Enter, decoy count)', Math.max(...plain) <= 6, plain.join(','));
   await sleep(600);
   gate('guessing waits until everyone has submitted', (await A.digest()).phase === 'writing');
   await A.page.waitForFunction(() => document.querySelectorAll('#segs i.done').length === 4, null, { timeout: 3000 })
@@ -270,7 +270,7 @@ try {
   await until([B], (d) => d.subs.some((x) => x[2] === true && x.includes('edited after submit')))
     .then(() => gate('a submitted player can still edit; stays submitted', true), () => gate('a submitted player can still edit; stays submitted', false));
   t0 = performance.now();
-  await E.go();
+  await E.submit(1);
   await until([...players, W], (d) => d.phase === 'guessing:0', 10000);
   metric('last_ready_to_guessing_ms', performance.now() - t0, ' ms');
   const d1 = await A.digest();
@@ -491,12 +491,13 @@ try {
   await G.go();
   await until(all, (d) => d.puzzles[0].attempts === 1);
   const c1 = cur(await B.digest());
-  gate('a miss boots the wrong card to the tray; right ones stay', c1.mask === 0b1110 && c1.cards[4][0] === 'table', `mask ${c1.mask}`);
+  gate('a wrong card stays where it was put; right ones lock', c1.mask === 0b1110 && c1.cards[4][0] === 'slot' && c1.cards[4][1] === 0, `mask ${c1.mask}, card ${c1.cards[4]}`);
+  await G.page.screenshot({ path: `${OUT}2-miss.png` });
   // (The one-time how-to tip may still be up from when guessing began; nothing else.)
   const toastNow = await H.page.$eval('#toast', (t) => t.classList.contains('show') ? t.textContent : '');
   gate('a miss comes with no commentary', (!toastNow || toastNow === (await H.page.textContent('#tipText'))) && (await H.page.textContent('#go')) === 'Guess', toastNow);
   const shook = await H.page.waitForFunction(() => window.__shook > 0, null, { timeout: 3000 }).then(() => H.ev(() => window.__shook), () => 0);
-  gate('booted cards shake on every screen (simple motion for a miss)', shook > 0, `shaking ${shook}`);
+  gate('wrong cards shake on every screen (simple motion for a miss)', shook > 0, `shaking ${shook}`);
   await solve(H);
   await H.waitGoEnabled();
   await H.go();
@@ -645,6 +646,9 @@ try {
   await B.page.click('#dealConfirm');
   await until(all, (d) => d.phase === 'writing' && d.round === 2);
   gate('the next round button says what it does', nextLabel === 'Next round', nextLabel);
+  await sleep(300);
+  const covered = await Promise.all(all.map((p) => p.page.locator('.overlay.open').count()));
+  gate('one deal clears the recap from every screen', covered.every((n) => n === 0), covered.join(','));
   const r2 = await C.digest();
   gate('next round: same players', r2.seats.filter((s) => s[2]).length === 5);
 

@@ -99,11 +99,11 @@
   #segs i.away { opacity: .15; }
   #hint { flex: 1; min-width: 0; line-height: 44px; color: var(--hint); font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #hint b { color: var(--fg); }
-  .pulse { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--hint); margin-right: 7px; vertical-align: 1px; animation: pulse 1.4s ease-in-out infinite; }
-  @keyframes pulse { 50% { opacity: .25; } }
   #dockBtns { display: flex; align-items: center; gap: 6px; flex: none; }
   #go, #alt { white-space: nowrap; max-width: 55vw; overflow: hidden; text-overflow: ellipsis; }
   #alt { padding: 9px 12px; }
+  #submit { display: flex; gap: 6px; }
+  #submit .go { min-width: 44px; padding: 0; }
   /* Guessing on a wide screen: the core puts Guess in the empty corner by the clover. */
   #go.near { position: fixed; transform: translate(-50%, -50%); max-width: none; padding: .55em 1.4em; border-radius: 999px; z-index: 2; box-shadow: 0 4px 16px #0003; }
   #decoys { position: absolute; top: 8px; right: 8px; z-index: 2; background: var(--bar); box-shadow: 0 2px 10px #0003; }
@@ -265,7 +265,7 @@
   <div id="top">
     <button id="unzoom" hidden aria-label="Reset zoom">1×</button>
   </div>
-  <!-- How many decoys join your clover: set on the board, beside it, while writing. -->
+  <!-- How many decoys joined your clover: can change after submitting, until guessing starts. -->
   <span class="stepper" id="decoys" hidden><button id="decDown" aria-label="Fewer decoy cards">−</button><span id="decLabel"></span><button id="decUp" aria-label="More decoy cards">+</button></span>
   <input id="clue" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next" aria-label="Clue">
   <div id="toast" role="status"></div>
@@ -278,6 +278,8 @@
     <button id="alt" hidden></button>
     <button id="invite" hidden>Invite</button>
     <button id="go" class="go"></button>
+    <!-- The clover is written: choosing a decoy count submits it. -->
+    <span id="submit" role="group" aria-label="Submit with how many decoys?" hidden><button class="go" aria-label="Submit with no decoys">0</button><button class="go" aria-label="Submit with 1 decoy">1</button><button class="go" aria-label="Submit with 2 decoys">2</button><button class="go" aria-label="Submit with 3 decoys">3</button><button class="go" aria-label="Submit with 4 decoys">4</button></span>
   </div>
 </div>
 

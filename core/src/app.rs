@@ -124,6 +124,9 @@ const FLING_S: f32 = 0.18;
 const FLING_WINDOW_MS: f64 = 120.0;
 const CURSOR_TTL_MS: f64 = 4000.0;
 const HELLO_EVERY_MS: f64 = 2000.0;
+/// How long a connection must stay down before the page says so. Reloads,
+/// phones switching apps and changes of route are over well within this.
+pub const AWAY_AFTER_MS: f64 = 10_000.0;
 /// At most one full resync per this long when tables drift apart.
 const RESYNC_EVERY_MS: f64 = 5000.0;
 /// Card word size, board units (a card is 210 across). Words are laid out
@@ -254,6 +257,8 @@ struct Press {
     sx: f32,
     sy: f32,
     target: Target,
+    /// Whose clover was on the board: a card number means nothing on another.
+    clover: Option<u32>,
     /// Card centre minus pointer, in CSS px.
     grab: (f32, f32),
     /// Where the dragged card started (a cancelled drag puts it back).
@@ -346,6 +351,9 @@ pub struct App {
     /// connection, not a timer, so a backgrounded tab (no frames, no
     /// heartbeats) still counts as here until its connection actually drops.
     pub peers: BTreeMap<u32, (u32, u32)>,
+    /// Peers whose connection closed, and for how long (ms) this page has
+    /// been running since. They still count as here until `AWAY_AFTER_MS`.
+    lost: BTreeMap<u32, f64>,
     pub cursors: BTreeMap<u32, RemoteCursor>,
     my_cursor: (u8, f32, f32),
     cursor_dirty: bool,
@@ -380,8 +388,12 @@ pub struct App {
     pub custom_room: bool,
     /// Solo play from a share link: no table, no connections.
     pub solo: bool,
-    /// Connections open to other devices right now (told by the shell).
+    /// Connections open to other devices right now (see `set_links`).
     pub links: u32,
+    /// This page has been connected to someone since it opened.
+    met: bool,
+    /// Milliseconds this page has been running with no connections.
+    alone_ms: f64,
     /// Discovery found another device, but its connection attempt failed.
     /// Local transport status only; never saved or sent to other players.
     pub connection_failed: bool,
@@ -392,7 +404,7 @@ pub struct App {
     last_done: Option<(u32, bool)>,
     /// (writer, guesses) last seen, to spot a guess made anywhere.
     last_guess: Option<(u32, u8)>,
-    /// Cards booted by the last guess: when their shake started.
+    /// Cards the last guess got wrong: when their shake started.
     shakes: BTreeMap<(u32, u8), f64>,
     /// The last card I couldn't take because someone else held it: (card,
     /// their seat, when), to pulse it in their colour.
@@ -431,6 +443,7 @@ impl App {
             press: None,
             editing: None,
             peers: BTreeMap::new(),
+            lost: BTreeMap::new(),
             cursors: BTreeMap::new(),
             my_cursor: (0, 0.0, 0.0),
             cursor_dirty: false,
@@ -453,6 +466,8 @@ impl App {
             custom_room: false,
             solo: false,
             links: 0,
+            met: false,
+            alone_ms: 0.0,
             connection_failed: false,
             relay_connecting: false,
             glow: 0.0,
@@ -594,7 +609,7 @@ impl App {
                     self.shared.apply(&op);
                 }
                 Msg::Hello { device, seat, sum, ver } if device != self.device => {
-                    self.peers.insert(device, (seat, link));
+                    self.heard_from(device, seat, link);
                     if ver > PROTOCOL && !self.outdated {
                         self.outdated = true;
                         self.event(EV_OUTDATED, b"{}");
@@ -603,7 +618,7 @@ impl App {
                 }
                 Msg::Cursor { device, seat, kind, x, y, card } if device != self.device => {
                     let now = self.now;
-                    self.peers.insert(device, (seat, link));
+                    self.heard_from(device, seat, link);
                     self.cursors.insert(device, RemoteCursor { seat, kind, x, y, card, seen: now });
                 }
                 _ => {}
@@ -739,13 +754,56 @@ impl App {
         self.poses.clear();
     }
 
-    /// The connection `link` closed: everyone who spoke over it is gone.
+    fn heard_from(&mut self, device: u32, seat: u32, link: u32) {
+        self.peers.insert(device, (seat, link));
+        self.lost.remove(&device);
+    }
+
+    /// The connection `link` closed. Whoever spoke over it lets go of any card
+    /// at once, but only counts as away if they stay gone (`AWAY_AFTER_MS`).
     pub fn on_link_lost(&mut self, link: u32) {
         let gone: Vec<u32> = self.peers.iter().filter(|(_, (_, l))| *l == link).map(|(d, _)| *d).collect();
         for d in gone {
-            self.peers.remove(&d);
+            self.lost.entry(d).or_insert(0.0);
             self.cursors.remove(&d);
         }
+    }
+
+    /// The shell's count of open connections.
+    pub fn set_links(&mut self, n: u32) {
+        self.links = n;
+        if n > 0 {
+            self.met = true;
+            self.alone_ms = 0.0;
+            self.connection_failed = false;
+            self.relay_connecting = false;
+        }
+    }
+
+    /// Cut off from everyone, for long enough to say so. Until the first
+    /// connection there is nothing to wait out.
+    pub fn cut_off(&self) -> bool {
+        !self.solo && self.links == 0 && (!self.met || self.alone_ms >= AWAY_AFTER_MS)
+    }
+
+    /// Lost connections age by the time this page has been running: a phone
+    /// waking from sleep gets the full wait to reconnect.
+    fn age_connections(&mut self, elapsed: f64) {
+        let elapsed = elapsed.clamp(0.0, 1000.0);
+        if self.links == 0 {
+            self.alone_ms += elapsed;
+        }
+        for ms in self.lost.values_mut() {
+            *ms += elapsed;
+        }
+        let peers = &mut self.peers;
+        self.lost.retain(|d, ms| {
+            let waiting = *ms < AWAY_AFTER_MS;
+            if !waiting {
+                peers.remove(d);
+            }
+            waiting
+        });
     }
 
     /// A hash of the whole table (FNV-1a over the snapshot).
@@ -829,7 +887,7 @@ impl App {
         }
     }
 
-    /// Seats with a device here right now (including mine).
+    /// Seats with a device here now, or only just disconnected (including mine).
     pub fn present(&self) -> BTreeSet<u32> {
         let mut v: BTreeSet<u32> = self
             .peers
@@ -1366,22 +1424,22 @@ impl App {
             }
             _ => ((0.0, 0.0), None),
         };
-        self.press = Some(Press { sx, sy, target, grab, origin, moved: false, spin: None, trail: Vec::new() });
+        self.press = Some(Press { sx, sy, target, clover: self.scene().writer, grab, origin, moved: false, spin: None, trail: Vec::new() });
+    }
+
+    /// The table moved to another clover under a held card: let go of it.
+    fn release_stale_card(&mut self) {
+        let clover = self.scene().writer;
+        if let Some(p) = self.press.as_mut().filter(|p| p.clover != clover) {
+            if let Target::Card(i) = p.target {
+                p.target = Target::Held(i);
+                self.cursor_dirty = true;
+            }
+        }
     }
 
     pub fn pointer_move(&mut self, sx: f32, sy: f32) {
-        if matches!(self.view_phase(), Phase::Guessing(_)) && self.seat.is_some() {
-            let (bx, by) = self.board_m().inv().apply(sx, sy);
-            let on_board = bx.abs() <= EXTENT && by.abs() <= EXTENT;
-            self.my_cursor = if on_board {
-                (2, bx, by)
-            } else {
-                let (u, v) = self.px_tray(sx, sy);
-                (1, u, v)
-            };
-            self.cursor_dirty = true;
-        }
-
+        self.release_stale_card();
         let Some(p) = self.press.as_ref() else { return };
         if !p.moved && (sx - p.sx).hypot(sy - p.sy) < DRAG_THRESHOLD {
             return;
@@ -1399,6 +1457,15 @@ impl App {
             Target::Card(i) => {
                 let (cx, cy) = (sx + p.grab.0, sy + p.grab.1);
                 self.drag_card(i, cx, cy);
+                // Others see my pointer only while it is dragging a card.
+                let (bx, by) = self.board_m().inv().apply(sx, sy);
+                self.my_cursor = if bx.abs() <= EXTENT && by.abs() <= EXTENT {
+                    (2, bx, by)
+                } else {
+                    let (u, v) = self.px_tray(sx, sy);
+                    (1, u, v)
+                };
+                self.cursor_dirty = true;
             }
             Target::Held(_) => {}
             _ => {
@@ -1452,6 +1519,7 @@ impl App {
     /// Nothing happens: a dragged card goes back where it was, a spin snaps
     /// back to the nearest quarter, and there's no tap.
     pub fn pointer_cancel(&mut self) {
+        self.release_stale_card();
         let Some(p) = self.press.take() else { return };
         // Letting go of a card ends its hold on other screens.
         self.cursor_dirty |= p.moved && matches!(p.target, Target::Card(_));
@@ -1589,9 +1657,19 @@ impl App {
         }
     }
 
+    /// Submit my clover with `decoys` extra cards mixed in. This is the only
+    /// way to submit, so nobody does it without choosing a count.
+    pub fn submit(&mut self, decoys: u8) {
+        if self.can_ready() && !self.my_sub().ready {
+            self.put_sub(|s| (s.decoys, s.ready) = (decoys.min(MAX_DECOYS), true));
+        }
+    }
+
+    /// Change the count after submitting (until guessing starts).
     pub fn set_decoys(&mut self, n: u8) {
         let n = n.min(MAX_DECOYS);
-        if self.my_sub().decoys != n {
+        let sub = self.my_sub();
+        if sub.ready && sub.decoys != n {
             self.put_sub(|s| s.decoys = n);
         }
     }
@@ -1612,16 +1690,11 @@ impl App {
                 self.pointer_cancel();
                 self.editing = None;
                 self.guessing_with_group = code == ACT_JOIN_GUESSING;
-                self.my_cursor = (0, 0.0, 0.0);
-                self.cursor_dirty = true;
                 self.poses.clear();
             }
             ACT_DEAL if matches!(phase, Phase::Lobby | Phase::End) => self.new_round(),
             ACT_REDEAL => self.new_round(),
-            ACT_READY if self.can_ready() => {
-                let r = !self.my_sub().ready;
-                self.put_sub(|s| s.ready = r);
-            }
+            ACT_UNSUBMIT if self.my_sub().ready => self.put_sub(|s| s.ready = false),
             ACT_CHECK => self.check(),
             ACT_NEXT => {
                 if let Phase::Guessing(k) = phase {
@@ -1804,14 +1877,15 @@ impl App {
         let sc = self.scene();
         match (self.view_phase(), sc.writer, self.seat) {
             (Phase::Guessing(_), Some(w), Some(me)) => {
-                w != me && !self.shared.check(w).done() && sc.claim.iter().all(|o| o.is_some())
+                // A card marked ✗ is a sure miss: move or turn it first.
+                w != me && !self.shared.check(w).done() && sc.claim.iter().all(|o| o.is_some_and(|i| self.rejected_in(&sc, i).is_none()))
             }
             _ => false,
         }
     }
 
-    /// Guess: wrong cards are booted back to the tray, right ones stay and
-    /// lock. No scoring and no limit: keep guessing until all four are right.
+    /// Guess: right cards lock, and wrong ones stay where they are, marked ✗
+    /// until they are moved or turned. No scoring and no limit: keep guessing until all four are right.
     fn check(&mut self) {
         if !self.can_check() {
             return;
@@ -1839,17 +1913,17 @@ impl App {
         }
         let stamp = self.stamp();
         let check = Check { attempts: prev.attempts.saturating_add(1), mask, stamp, tried };
+        // Only a card lying under or over one that just locked goes back to the
+        // tray, or it would cover the answer.
         let n = sc.cards.len();
-        for s in 0..NSLOTS {
-            if mask & (1 << s) == 0 {
-                let k = sc.claim[s].unwrap();
+        for (k, c) in sc.cards.iter().enumerate() {
+            if matches!(c.loc, Loc::Slot(s) if mask & (1 << s) != 0 && sc.claim[s as usize] != Some(k)) {
                 let h = self.shared.home_card(&d, n, k);
                 self.set_card(w, k, h.loc, h.rot);
             }
         }
-        // The boots and the check travel in one packet, cards first, so every
-        // screen sees the guess and the booted cards in the same frame (and
-        // shakes them on their way back).
+        // Those and the check travel in one packet, cards first, so every
+        // screen sees them in the same frame.
         let op = self.op(Body::Check(w, check));
         self.shared.apply(&op);
         let mut msgs = self.card_msgs();
@@ -1861,6 +1935,7 @@ impl App {
 
     pub fn frame(&mut self, now: f64) {
         self.dt = ((now - self.now) / 1000.0).clamp(0.0, 0.1) as f32;
+        self.age_connections(now - self.now);
         self.now = now;
         let spinning = self.press.as_ref().is_some_and(|p| p.spin.is_some());
         if !spinning {
@@ -1871,6 +1946,7 @@ impl App {
         if now - self.last_hello_ms >= HELLO_EVERY_MS {
             self.hello();
         }
+        self.release_stale_card();
         self.keep_my_seat();
         self.maybe_start_guessing();
         // Pin legacy selections and a newly reopened round to a writer
@@ -1906,18 +1982,16 @@ impl App {
                 self.solved_at = now;
             }
         }
-        // A guess was made (here or by anyone): cards that just left the
-        // board for the tray were booted, so give them a shake on the way.
+        // A guess was made (here or by anyone): shake the cards it got wrong,
+        // where they lie.
         if let Phase::Guessing(k) = phase {
             let w = self.shared.puzzles()[k];
             let g = self.shared.check(w).attempts;
             if self.last_guess.is_some_and(|(pw, pg)| pw == w && g > pg) {
                 let sc = self.scene();
-                for (i, c) in sc.cards.iter().enumerate() {
-                    let was_on_board = self.poses.get(&(w, i as u8)).is_some_and(|p| p.board);
-                    if matches!(c.loc, Loc::Table { .. }) && was_on_board {
-                        self.shakes.insert((w, i as u8), now);
-                    }
+                let wrong: Vec<usize> = (0..sc.cards.len()).filter(|&i| self.rejected_in(&sc, i).is_some()).collect();
+                for i in wrong {
+                    self.shakes.insert((w, i as u8), now);
                 }
             }
             self.last_guess = Some((w, g));
@@ -1959,8 +2033,8 @@ impl App {
         if self.cursor_dirty && now - self.last_cursor_ms >= 33.0 {
             self.cursor_dirty = false;
             self.last_cursor_ms = now;
-            let (kind, x, y) = self.my_cursor;
             let (device, seat, card) = (self.device, self.seat.unwrap_or(0), self.dragging_card().map(|i| i as u8));
+            let (kind, x, y) = if card.is_some() { self.my_cursor } else { (0, 0.0, 0.0) };
             self.send(&[Msg::Cursor { device, seat, kind, x, y, card }]);
         }
         self.cursors.retain(|_, c| now - c.seen < CURSOR_TTL_MS);
@@ -2284,7 +2358,7 @@ impl App {
             let pose = self.poses.get(&(w, i as u8)).copied().unwrap_or_else(|| Self::target_pose(&c));
             let mut f = self.pose_m(&pose);
             if self.motion {
-                // Booted: a quick, decaying shake as it heads back.
+                // Guessed wrong: a quick, decaying shake.
                 if let Some(t0) = self.shakes.get(&(w, i as u8)) {
                     let t = ((self.now - t0) / 1000.0) as f32;
                     let dx = (t * 48.0).sin() * 9.0 * (1.0 - t / 0.6).max(0.0);
@@ -2338,9 +2412,9 @@ impl App {
         self.xform(M::t(l.bc.0, l.bc.1).then(M::s(l.k)));
         self.text(0.0, 1.0, 32.0, self.pal.paper, F_SANS_BOLD, "⟳", 44.0);
 
-        // Other guessers' pointers.
+        // The pointers of others who are dragging a card.
         if matches!(phase, Phase::Guessing(_)) {
-            let cursors: Vec<(u32, u8, f32, f32)> = self.cursors.values().map(|c| (c.seat, c.kind, c.x, c.y)).collect();
+            let cursors: Vec<(u32, u8, f32, f32)> = self.cursors.values().filter(|c| c.card.is_some()).map(|c| (c.seat, c.kind, c.x, c.y)).collect();
             for (seat, kind, x, y) in cursors {
                 if seat == 0 {
                     continue;

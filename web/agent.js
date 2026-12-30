@@ -11,7 +11,7 @@ const RULES = 'Shamrock is a cooperative word game (So Clover! rules). Each play
   + 'left links the left words of spots 3 and 0. Everyone writes four clues for their own clover (traditionally one word, '
   + 'lowercase unless a name or title, linking both words), then the table guesses each clover in turn: its cards are shuffled '
   + 'and turned in a tray with decoy cards mixed in, and the guessers place and turn them, then check. Right spots lock; wrong '
-  + 'cards bounce back to the tray unturned (back to how they were dealt). Card numbers are tray labels only and say nothing '
+  + 'cards stay where they are, marked rejectedHere until moved or turned. Card numbers are tray labels only and say nothing '
   + 'about the answer. Each card\'s words are given by edge (top, right, bottom, left) as it faces now; turning it a quarter '
   + 'clockwise moves every word one edge on (left to top, top to right, and so on). A card in spot s shows two words outward: spot 0 its top and left, '
   + 'spot 1 top and right, spot 2 right and bottom, spot 3 bottom and left.';
@@ -124,20 +124,25 @@ export function agentTools(g) {
     },
     {
       name: 'set_decoys',
-      description: 'Choose how many decoy cards (0-4) get mixed in when others guess your clover.',
+      description: 'After submitting, and until guessing starts: change how many decoy cards (0-4) get mixed in when others guess your clover.',
       inputSchema: { type: 'object', properties: { count: { type: 'integer', minimum: 0, maximum: 4 } }, required: ['count'] },
-      run({ count }) { g.X.set_decoys(Math.max(0, Math.min(4, count | 0))); g.sync(); return done(`decoys: ${g.ui().decoys}`); },
+      run({ count }) {
+        if (g.ui().phase !== 'writing' || !g.ui().ready) return done('nothing submitted to change: submit_clover takes the decoy count', false);
+        g.X.set_decoys(Math.max(0, Math.min(4, count | 0))); g.sync();
+        return done(`decoys: ${g.ui().decoys}`);
+      },
     },
     {
       name: 'submit_clover',
-      description: 'Submit your four clues. Everyone submitting starts guessing; a late submission adds your clover to the round already being guessed.',
-      inputSchema: { type: 'object', properties: {} },
-      run() {
+      description: 'Submit your four clues, choosing how many decoy cards (0-4) get mixed in when others guess your clover: more is harder. Everyone submitting starts guessing; a late submission adds your clover to the round already being guessed.',
+      inputSchema: { type: 'object', properties: { decoys: { type: 'integer', minimum: 0, maximum: 4 } }, required: ['decoys'] },
+      run({ decoys } = {}) {
         const u = g.ui();
         if (u.ready) return done('already submitted');
         if (!u.canReady) return done('write all four clues first', false);
-        g.act('ready');
-        return done('submitted');
+        if (!Number.isInteger(decoys) || decoys < 0 || decoys > 4) return done('choose how many decoys: 0 to 4', false);
+        g.submit(decoys);
+        return done(`submitted with ${decoys} decoy${decoys === 1 ? '' : 's'}`);
       },
     },
     {
@@ -196,7 +201,7 @@ export function agentTools(g) {
     },
     {
       name: 'check_guess',
-      description: 'Check the cards in the spots. Right spots lock (see solvedSpots); wrong cards go back to the tray, unturned, and need placing and turning again. '
+      description: 'Check the cards in the spots. Right spots lock (see solvedSpots); wrong cards stay where they are, marked rejectedHere: move or turn each of them before checking again. '
         + 'Any guesser may check at any time; try to agree first. Give `clover` (clover.index in get_table) so a check meant for one clover never checks another.',
       inputSchema: { type: 'object', properties: { clover: cloverArg }, required: ['clover'] },
       run({ clover }) {
@@ -206,7 +211,7 @@ export function agentTools(g) {
         // Someone else's check may have just solved it.
         if (u.done) return done(`clover ${u.k} is already solved; next_clover with from: ${u.k} moves on`);
         if (u.isWriter) return done('this is your own clover: the others guess it', false);
-        if (!u.canCheck) return done('fill all four spots first', false);
+        if (!u.canCheck) return done(u.claimed < 4 ? 'fill all four spots first' : 'a card marked rejectedHere was already wrong as it lies: move or turn it first', false);
         g.act('check');
         const v = view();
         return done(v.solvedSlots.length === 4 ? `solved clover ${u.k}! (next_clover with from: ${u.k} moves on)` : `right so far: spots ${v.solvedSlots.join(', ') || 'none'}`);

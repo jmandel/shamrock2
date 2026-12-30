@@ -18,10 +18,10 @@ pub const SHEET_SHARE: u32 = 4;
 pub const SHEET_RECAP: u32 = 5;
 pub const SHEET_DEAL: u32 = 6;
 
-/// `App::action` codes. The strip names them (`"deal"`, `"ready"`, …) for
+/// `App::action` codes. The strip names them (`"deal"`, `"check"`, …) for
 /// the shell, which also has two of its own: `"join"` and `"ownTable"`.
 pub const ACT_DEAL: u32 = 1;
-pub const ACT_READY: u32 = 2;
+pub const ACT_UNSUBMIT: u32 = 2;
 pub const ACT_CHECK: u32 = 3;
 pub const ACT_NEXT: u32 = 4;
 pub const ACT_PROCEED: u32 = 5;
@@ -48,11 +48,12 @@ pub struct Strip {
     /// The status in plain words, longest first: the shell shows the first
     /// that fits beside the buttons.
     pub hint: Vec<String>,
-    /// Not connected: a pulsing dot before the words.
-    pub pulse: bool,
     pub go: Option<Button>,
     pub alt: Option<Button>,
-    /// The decoy stepper shows on the board.
+    /// The clover is written: in place of `go`, a button for each decoy count,
+    /// and pressing one submits with that many (`App::submit`).
+    pub submit: bool,
+    /// The decoy stepper shows on the board (submitted; the count can change).
     pub decoys: bool,
     /// Tapping the status opens `"clovers"` (pick which one) or `"recap"`.
     pub tap: Option<&'static str>,
@@ -208,15 +209,20 @@ impl App {
                         st.hint = vec![waiting_round.into()];
                     } else if !sub.ready {
                         st.tip = Some("write");
-                        st.hint = vec![if filled < 4 { format!("{filled} of 4 clues written") } else { format!("Clues done · {}", plural(sub.decoys as usize, "decoy")) }];
-                        st.go = button("Submit", self.can_ready(), "ready");
+                        st.hint = vec![if filled < 4 { format!("{filled} of 4 clues written") } else { "Submit with how many decoys?".into() }];
+                        st.submit = self.can_ready();
+                        st.go = button("Submit", false, "submit").filter(|_| !st.submit);
                     } else {
                         st.hint = [vec![format!("Submitted · waiting for {who}")], waiting.clone()].concat();
                     }
-                    st.decoys = in_round && filled >= 4;
+                    st.decoys = in_round && sub.ready;
                     if s.start.is_some() && self.can_write() {
-                        st.hint = vec![format!("Add your clover · {filled} of 4 clues written"), format!("Your clover · {filled} of 4 clues")];
-                        st.go = button("Add my clover", self.can_ready(), "ready");
+                        st.hint = if st.submit {
+                            vec!["Add your clover with how many decoys?".into(), "Add with how many decoys?".into()]
+                        } else {
+                            vec![format!("Add your clover · {filled} of 4 clues written"), format!("Your clover · {filled} of 4 clues")]
+                        };
+                        st.go = button("Add my clover", false, "submit").filter(|_| !st.submit);
                         st.alt = button("Guess with group", true, "joinGuessing");
                     } else if (sub.ready || !in_round) && ready > 0 && ready < round.len() {
                         // The status beside it names who is missing, so the button needn't.
@@ -252,11 +258,14 @@ impl App {
         if matches!(phase, Phase::Guessing(_)) && !(is_writer && !done) && (self.solo || seated) {
             st.tip = Some("guess");
         }
-        // Not connected to anyone: say so rather than look normal while broken.
-        if !self.solo && self.links == 0 && (self.connection_failed || !(self.invitation.is_some() && phase == Phase::Writing && seated)) {
-            st.pulse = !self.connection_failed;
+        // Not connected to anyone: say so rather than look normal while broken
+        // (but not over the question the decoy buttons answer). Once we have
+        // been connected, the wording holds still through every retry.
+        if self.cut_off() && !st.submit && (self.connection_failed || !(self.invitation.is_some() && phase == Phase::Writing && seated)) {
             let others = s.players().iter().any(|&p| Some(p) != self.seat);
-            st.hint = if self.connection_failed {
+            st.hint = if self.met && others {
+                vec!["Reconnecting to the table…".into()]
+            } else if self.connection_failed {
                 vec!["Couldn't connect to the table · try another network".into(), "Couldn't connect · try another network".into(), "Couldn't connect".into()]
             } else if self.relay_connecting {
                 vec!["Connecting another way…".into(), "Connecting…".into()]
@@ -275,7 +284,7 @@ impl App {
             Phase::End if n > 0 => Some("recap"),
             _ => None,
         };
-        st.invite = !self.solo && (phase == Phase::Lobby || self.links == 0 || (self.invitation.is_some() && phase == Phase::Writing && s.start.is_none()));
+        st.invite = !self.solo && (phase == Phase::Lobby || self.cut_off() || (self.invitation.is_some() && phase == Phase::Writing && s.start.is_none()));
         st.tip = st.tip.filter(|_| seated || self.solo);
         // Guessing on a wide screen: Guess (and Next clover after it) sits by
         // the clover, a short reach from the cards.
@@ -300,11 +309,11 @@ impl App {
         let opt = |o: Option<&str>| o.map_or("null".into(), |x| format!("\"{x}\""));
         let hint: Vec<String> = st.hint.iter().map(|h| json_str(h)).collect();
         format!(
-            "{{\"hint\":[{}],\"pulse\":{},\"go\":{},\"alt\":{},\"decoys\":{},\"tap\":{},\"invite\":{},\"tip\":{},\"segs\":{},\"decoyLabel\":{},\"goAt\":{}}}",
+            "{{\"hint\":[{}],\"go\":{},\"alt\":{},\"submit\":{},\"decoys\":{},\"tap\":{},\"invite\":{},\"tip\":{},\"segs\":{},\"decoyLabel\":{},\"goAt\":{}}}",
             hint.join(","),
-            st.pulse,
             btn(&st.go),
             btn(&st.alt),
+            st.submit,
             st.decoys,
             opt(st.tap),
             st.invite,

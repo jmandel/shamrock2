@@ -50,8 +50,8 @@ async function write(p, n = 4, mid) {
 }
 await write(C, 2); await shot('2-writing-half', 2);
 await write(A); await shot('3-writing-done');
-await A.click('#go'); await shot('4-submitted');
-await write(B); await B.click('#go');
+await A.click('#submit button:nth-child(2)'); await shot('4-submitted');
+await write(B); await B.click('#submit button:nth-child(2)');
 await A.waitForFunction(() => !document.getElementById('alt').hidden);
 await shot('5-waiting-alt');                       // waiting for Maximiliana, Start without Maximiliana
 await shot('5b-waiting-self', 2);                  // Maximiliana's own view

@@ -309,7 +309,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'e' || e.key === ' ') X.rotate_view(1);
 });
 // What the buttons do, by name (the Rust core's ACT_ codes).
-const ACT = { deal: 1, ready: 2, check: 3, next: 4, proceed: 5, redeal: 6, newGame: 7, write: 8, joinGuessing: 9 };
+const ACT = { deal: 1, unsubmit: 2, check: 3, next: 4, proceed: 5, redeal: 6, newGame: 7, write: 8, joinGuessing: 9 };
 const act = (name) => { stats.presses++; X.action(ACT[name]); drainOutbox(); renderUi(true); };
 
 let editing = -1;
@@ -586,7 +586,7 @@ $('switchBtn').onclick = () => { closeSheets(); openJoin(); };
 $('watchMenuBtn').onclick = watch;
 $('redealBtn').onclick = () => openDeal(true);
 $('newGameBtn').onclick = () => { closeSheets(); act('newGame'); };
-$('unsubmitBtn').onclick = () => { closeSheets(); act('ready'); };
+$('unsubmitBtn').onclick = () => { closeSheets(); act('unsubmit'); };
 $('freshBtn').onclick = () => { closeSheets(); freshTable(); };
 
 // Connection reports describe browser transport, separately from game state.
@@ -686,6 +686,9 @@ $('sizeUp').onclick = () => setZoom(X.card_zoom() + SIZE_STEP);
 const setDecoys = (d) => { X.set_decoys(Math.max(0, Math.min(4, d))); drainOutbox(); renderUi(true); };
 $('decDown').onclick = () => { stats.presses++; setDecoys(ui().decoys - 1); };
 $('decUp').onclick = () => { stats.presses++; setDecoys(ui().decoys + 1); };
+// Submitting is choosing how many decoys go in: one button per count.
+const submit = (decoys) => { X.submit(decoys); drainOutbox(); renderUi(true); };
+for (const b of $('submit').children) b.onclick = () => { stats.presses++; submit(+b.textContent); };
 
 // ---- HTML controls mirror the Rust UI state ------------------------------------
 
@@ -718,12 +721,15 @@ function renderUi(force = false) {
   // device, and the recap opening once by itself when a round ends.
   const st = s.strip;
   if (st.tip) tip(st.tip);
-  if (s.phase !== 'end' && recapShown === s.round) {
+  // Once someone deals (or a late clover reopens the round), there is
+  // nothing left to decide here: get out of the way of the game.
+  if (recapShown && (s.phase !== 'end' || recapShown !== s.roundToken)) {
     $('recapSheet').classList.remove('open');
+    $('shareSheet').classList.remove('open');
     recapShown = null;
   }
-  if (!home && s.phase === 'end' && recapShown !== s.round && (!invitePayload || s.seated || recall(nameKey) === '')) {
-    recapShown = s.round; setTimeout(() => { if (ui().phase === 'end' && ui().round === s.round) openRecap(); }, 600);
+  if (!home && s.phase === 'end' && !recapShown && (!invitePayload || s.seated || recall(nameKey) === '')) {
+    recapShown = s.roundToken; setTimeout(() => { if (ui().phase === 'end' && ui().roundToken === s.roundToken) openRecap(); }, 600);
   }
   // Submission progress: a thin bar along the top of the strip.
   const segs = $('segs');
@@ -737,6 +743,7 @@ function renderUi(force = false) {
       return seg;
     }));
   }
+  $('submit').hidden = !st.submit;
   const DO = { join: openJoin, ownTable, deal: () => openDeal(false), redeal: () => openDeal(true) };
   const press = (b) => DO[b.act] ?? (() => act(b.act));
   $('hint').classList.toggle('pick', !!st.tap);
@@ -756,7 +763,7 @@ function renderUi(force = false) {
   $('shareMenuBtn').hidden = !s.menu.share;
   $('decoys').hidden = !st.decoys;
   $('decLabel').textContent = st.decoyLabel;
-  fitHint(st.hint.map((h) => (st.pulse ? '<span class="pulse"></span>' : '') + marked(h)));
+  fitHint(st.hint.map(marked));
 }
 
 // The core may place the main button by the clover instead of in the strip
@@ -790,8 +797,8 @@ addEventListener('resize', () => fitHint(hintVariants));
 // board dismisses, and kept in the ⋯ menu.
 function tip(kind) {
   const TIPS = {
-    write: 'Tap a leaf and write a clue linking the two words facing it. Enter jumps to the next leaf. Then choose decoys and Submit.',
-    guess: 'Drag cards onto the spots (they snap when close), tap a card to turn it, then Guess. Wrong cards bounce back.',
+    write: 'Tap a leaf and write a clue linking the two words facing it. Enter jumps to the next leaf. Then choose how many decoy cards to mix in, which submits your clover.',
+    guess: 'Drag cards onto the spots (they snap when close), tap a card to turn it, then Guess. Wrong cards stay where they are, marked ✗, until you move or turn them.',
   };
   $('tipText').textContent = TIPS[kind];
   const key = `shamrock:tip:${kind}`;
@@ -1059,6 +1066,7 @@ document.fonts?.ready.then(() => paintClovers());
 function openRecap() {
   const r = sheet('recap');
   if (!r.boards.length) return;
+  recapShown = ui().roundToken;
   $('recapHead').textContent = r.head;
   $('recapStats').innerHTML = r.stats.map(([v, k]) => `<div class="stat"><b>${esc(v)}</b>${esc(k)}</div>`).join('');
   $('recapList').innerHTML = r.boards.map(cloverHtml).join('');
@@ -1073,7 +1081,7 @@ function openRecap() {
 $('recapShare').onclick = openShare;
 $('recapNext').onclick = () => openDeal(false);
 $('recapClose').onclick = () => closeSheets();
-let recapShown = null;
+let recapShown = null; // the round (its token) whose recap has been opened
 function openLog() {
   const log = scratchJson(X.past_games(writeText(recall(LOG) ?? '[]')));
   const list = $('logList');
@@ -1165,8 +1173,8 @@ const diagnostics = createConnectionDiagnostics({
     };
   },
 });
-const joined = (id) => { peers.add(id); diagnostics.event('game-peer-joined', { connected: peers.size }); X.set_links(peers.size); X.on_peer_join(); drainOutbox(); renderUi(true); };
-const left = (id) => { peers.delete(id); diagnostics.event('game-peer-left', { connected: peers.size }); X.set_links(peers.size); X.on_link_lost(linkId(id)); renderUi(true); };
+const joined = (id) => { peers.add(id); diagnostics.event('game-peer-joined', { connected: peers.size }); X.set_links(peers.size); X.on_peer_join(); drainOutbox(); renderUi(); };
+const left = (id) => { peers.delete(id); diagnostics.event('game-peer-left', { connected: peers.size }); X.set_links(peers.size); X.on_link_lost(linkId(id)); renderUi(); };
 
 async function connect() {
   const mode = params.get('net');
@@ -1472,7 +1480,7 @@ const probe = (fn, ...a) => { fn(...a); return Array.from(new Float32Array(X.mem
 // ---- tools for AI assistants (WebMCP; see agent.js) ----------------------------
 
 const tools = agentTools({
-  X, ui, act, joinAs, writeText, probe,
+  X, ui, act, submit, joinAs, writeText, probe,
   roundPlan: () => sheet('deal'),
   dealSelected: (plan, players) => {
     const error = scratchText(X.deal_selected(writeText(JSON.stringify({ round: plan.round, roster: plan.rows.map((p) => p.id), players }))));

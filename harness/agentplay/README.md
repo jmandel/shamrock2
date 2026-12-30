@@ -15,10 +15,11 @@ Player k listens on `apiBasePort + k`. Logs and screenshots go to `out/`.
 | `GET /state[?wait=N&since=ETAG]` | The `get_table` tool's answer (phase, status, players, and the current clover: clues by leaf, each card's location — `tray`, `slot N`, or `board` when set down outside a spot — and words by edge as they face now, solved spots, and while writing the two words each leaf links), plus the main and other buttons. `wait` holds up to N s until something changes. |
 | `GET /tools` | The agent tools' names, descriptions and input schemas. |
 | `POST /join {name}` | Join the table. |
-| `POST /go` | Press the main button (Start, Submit, Guess, Next clover…). |
+| `POST /go` | Press the main button (Start, Guess, Next clover…). |
 | `POST /other` | Press the secondary button (e.g. Proceed). |
 | `POST /clue {leaf, text}` | Write a leaf's clue (top/right/bottom/left). |
-| `POST /decoys {n}` | Set the decoy count. |
+| `POST /submit {decoys}` | Submit the clover with that many decoys (0-4). |
+| `POST /decoys {n}` | Change the decoy count after submitting. |
 | `POST /move {card, slot}` | Move a card to spot 0–3 (top-left, top-right, bottom-right, bottom-left) or `"tray"`. |
 | `POST /turn {card, times}` | Turn a card a quarter clockwise, `times` times. |
 | `POST /pick {clover}` | Choose which clover everyone guesses. |

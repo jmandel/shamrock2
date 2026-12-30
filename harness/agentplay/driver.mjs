@@ -79,6 +79,7 @@ async function player(k) {
       return `pressed "${label}"`;
     },
     clue: async ({ leaf, text }) => said(await tool('write_clue', { leaf, text })),
+    submit: async ({ decoys }) => said(await tool('submit_clover', { decoys })),
     decoys: async ({ n }) => said(await tool('set_decoys', { count: n })),
     move: async ({ card, slot, top }) => said(await tool('place_card', { card, spot: slot, top, clover: (await tool('get_table')).clover.index })),
     turn: async ({ card, times, top }) => said(await tool('turn_card', { card, times, top, clover: (await tool('get_table')).clover.index })),
@@ -137,7 +138,7 @@ async function player(k) {
         await log(tag, `${u.pathname.slice(1)} ${body} -> ${result}`);
         return reply(200, { result });
       }
-      reply(404, { error: 'GET /state[?wait=N&since=ETAG], GET /tools, or POST /join /go /other /clue /decoys /move /turn /pick /recap /screenshot /tool/<name>' });
+      reply(404, { error: 'GET /state[?wait=N&since=ETAG], GET /tools, or POST /join /go /other /clue /submit /decoys /move /turn /pick /recap /screenshot /tool/<name>' });
     } catch (e) {
       await log(tag, `ERROR ${u.pathname}: ${e.message}`);
       reply(500, { error: e.message.split('\n')[0] });

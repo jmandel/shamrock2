@@ -1,4 +1,4 @@
-use cloverleaf::{app::{App, ACT_NEW_GAME, ACT_READY, ACT_REDEAL, ACT_PROCEED, ACT_NEXT, ACT_WRITE, ACT_JOIN_GUESSING, SHEET_JOIN}, invite::Invite, json::Json, model::*};
+use cloverleaf::{app::{App, ACT_NEW_GAME, ACT_REDEAL, ACT_PROCEED, ACT_NEXT, ACT_WRITE, ACT_JOIN_GUESSING, SHEET_JOIN}, invite::Invite, json::Json, model::*};
 use std::collections::BTreeSet;
 
 fn invite(n: usize) -> Invite {
@@ -18,7 +18,7 @@ fn open(i: &Invite, k: usize) -> App {
 
 fn submit(a: &mut App, text: &str) {
     for d in 0..4 { a.set_clue(d, text, false); }
-    a.action(ACT_READY);
+    a.submit(1);
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn late_writers_and_offline_submissions_join_without_moving_the_current_board() 
             let saved = late.snapshot();
             late.set_clue(0, "cannot edit a live puzzle", false);
             late.set_decoys(4);
-            late.action(ACT_READY);
+            late.submit(4);
             assert_eq!(late.snapshot(), saved, "submitted late clues are frozen");
         }
         sync(&mut a, &mut late);
@@ -171,7 +171,7 @@ fn two_to_twelve_people_can_write_apart_reload_and_merge_the_same_round() {
             let w = seat_id(&i.names[k]);
             for card in a.shared.deal(w).words { assert!(cards.insert(card), "deals must not overlap"); }
             for d in 0..NSLOTS { a.set_clue(d as u8, &format!("player{k}-leaf{d}"), false); }
-            a.action(ACT_READY);
+            a.submit(1);
             a.frame(100.0);
             assert_eq!(a.shared.phase(), Phase::Writing, "wait for all reserved players");
             // Return on a new device instance with the original link and save.

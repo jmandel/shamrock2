@@ -75,8 +75,7 @@ try {
   await until(async () => (await Promise.all(P.map((p) => p.table()))).every((t) => t.phase === 'writing'));
   for (const p of P) {
     for (const leaf of ['top', 'right', 'bottom', 'left']) await p.tool('write_clue', { leaf, text: `${p.name} ${leaf}` });
-    await p.tool('set_decoys', { count: 1 });
-    await p.tool('submit_clover');
+    await p.tool('submit_clover', { decoys: 1 });
   }
   if (!(await until(async () => (await Promise.all(P.map((p) => p.table()))).every((t) => t.phase === 'guessing')))) throw new Error('guessing did not start');
   await sleep(3000);

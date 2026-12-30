@@ -55,7 +55,7 @@ try {
   await A.page.waitForFunction(() => window.__cl.ui().players.find((p) => p.name === 'Carrie')?.away);
   for (const d of [A, B]) {
     for (const leaf of ['top', 'right', 'bottom', 'left']) await d.tool('write_clue', { leaf, text: `${d.name} ${leaf}` });
-    await d.tool('submit_clover');
+    await d.tool('submit_clover', { decoys: 1 });
   }
   await A.page.click('#alt');
   await until(async () => (await A.tool('get_table')).phase === 'guessing');

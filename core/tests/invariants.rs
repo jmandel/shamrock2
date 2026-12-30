@@ -1,6 +1,6 @@
 //! Native harness: properties the game must satisfy, independent of browsers.
 
-use cloverleaf::app::{App, BOLD_OFF, BOLD_ON, EV_STATUS, SHEET_CLOVERS, SHEET_JOIN, SHEET_PLAYERS, SHEET_RECAP, EV_EDIT_CLUE, EV_KEEP, EV_MOVED, EV_NET, EV_NOTICE, EV_OUTDATED, ZOOM_MAX, ZOOM_MIN};
+use cloverleaf::app::{App, AWAY_AFTER_MS, BOLD_OFF, BOLD_ON, EV_STATUS, SHEET_CLOVERS, SHEET_JOIN, SHEET_PLAYERS, SHEET_RECAP, EV_EDIT_CLUE, EV_KEEP, EV_MOVED, EV_NET, EV_NOTICE, EV_OUTDATED, ZOOM_MAX, ZOOM_MIN};
 use cloverleaf::model::*;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -16,10 +16,9 @@ fn a_failed_connection_is_not_reported_as_nobody_being_here() {
     assert_eq!(a.strip().hint, vec!["Waiting for others"]);
     a.connection_failed = true;
     assert!(a.strip().hint[0].contains("Couldn't connect"));
-    assert!(!a.strip().pulse);
-    a.links = 1;
+    a.set_links(1);
     assert!(!a.strip().hint[0].contains("Couldn't connect"));
-    a.links = 0;
+    a.set_links(0);
     a.solo = true;
     assert!(!a.strip().hint[0].contains("Couldn't connect"));
 }
@@ -156,7 +155,21 @@ fn write(a: &mut App, clues: [&str; 4]) {
 
 fn write_and_ready(a: &mut App) {
     write(a, ["sea", "sky", "fire", "dog"]);
-    a.action(2);
+    a.submit(1);
+}
+
+/// `link` drops on this device and stays down long enough to count as away.
+fn gone_for_good(a: &mut App, link: u32) {
+    a.on_link_lost(link);
+    wait_out(a);
+}
+
+/// Time passes on this device alone, past the wait for lost connections.
+fn wait_out(a: &mut App) {
+    for _ in 0..=(AWAY_AFTER_MS / 500.0) as u32 {
+        a.frame(a.now + 500.0);
+        drain(a);
+    }
 }
 
 /// Everyone seated writes and taps Ready; pump until guessing.
@@ -258,8 +271,7 @@ fn full_game_two_rounds_three_players() {
         if k == 1 {
             assert_eq!((c.attempts, c.mask, c.done()), (1, 0b1110, false));
             let (cards, claim) = t.apps[0].shared.layout(w);
-            assert!(claim[0].is_none());
-            assert!(matches!(cards[NSLOTS].loc, Loc::Table { .. }), "wrong card went back to the tray");
+            assert_eq!((claim[0], cards[NSLOTS].loc), (Some(NSLOTS), Loc::Slot(0)), "the wrong card stays put");
             solve(&mut t, g, false);
             t.pump();
             t.apps[g].action(3);
@@ -290,11 +302,11 @@ fn guessing_waits_for_an_explicit_ready() {
     write_and_ready(&mut t.apps[1]);
     t.pump();
     assert_eq!(t.apps[0].shared.phase(), Phase::Writing, "all clues written isn't enough");
-    t.apps[0].action(2);
-    t.apps[0].action(2); // un-ready
+    t.apps[0].submit(1);
+    t.apps[0].action(2); // un-submit
     t.pump();
     assert_eq!(t.apps[0].shared.phase(), Phase::Writing);
-    t.apps[0].action(2);
+    t.apps[0].submit(1);
     t.pump();
     assert_eq!(t.apps[0].shared.phase(), Phase::Guessing(0));
 }
@@ -313,18 +325,19 @@ fn submitted_players_can_keep_editing_until_guessing_starts() {
     let s = &t.apps[1].shared;
     assert!(s.is_ready(me), "editing keeps you submitted");
     assert_eq!(s.latest(me).unwrap().clues[2], "changed");
+    assert_eq!(s.ncards(me), 7);
     // Clearing a clue does un-submit (it can't be guessed half-empty).
     t.apps[0].set_clue(1, "", false);
     t.pump();
     assert!(!t.apps[1].shared.is_ready(me));
     t.apps[0].set_clue(1, "back", false);
-    t.apps[0].action(2);
+    t.apps[0].submit(2); // submitting again chooses again
     write_and_ready(&mut t.apps[1]);
     t.pump();
     let s = &t.apps[1].shared;
     assert_eq!(s.phase(), Phase::Guessing(0));
     assert_eq!(s.effective(me).unwrap().clues, ["sea".to_string(), "back".into(), "changed".into(), "dog".into()]);
-    assert_eq!(s.ncards(me), 7);
+    assert_eq!(s.ncards(me), 6);
 }
 
 #[test]
@@ -404,7 +417,7 @@ fn next_round_keeps_away_players_adds_arrivals_and_remembers_explicit_sitouts() 
     t.apps[k].join("New arrival");
     t.pump();
     let new = t.apps[k].seat.unwrap();
-    t.apps[0].on_link_lost(3);
+    gone_for_good(&mut t.apps[0], 3);
     assert!(!t.apps[0].present().contains(&original[2]));
     assert_eq!(t.apps[0].dealable().len(), 4, "away previous players and new arrivals are all selected");
     let plan = cloverleaf::json::Json::parse(&t.apps[0].sheet_json(cloverleaf::app::SHEET_DEAL)).unwrap();
@@ -424,7 +437,7 @@ fn next_round_keeps_away_players_adds_arrivals_and_remembers_explicit_sitouts() 
         assert!(a.dealable().contains(&original[2]));
     }
     assert!(!t.apps[1].can_write());
-    t.apps[1].links = 3;
+    t.apps[1].set_links(3);
     assert_eq!(t.apps[1].strip().hint[0], "Sitting out this round");
     assert!(t.apps[1].sheet_json(SHEET_PLAYERS).contains("\"doing\":\"sitting out\""));
     let old_ops = t.apps[0].shared.all_ops();
@@ -491,7 +504,7 @@ fn an_overfull_table_can_choose_twelve_without_silently_dropping_anyone() {
 fn an_absent_new_seat_is_not_mistaken_for_an_explicit_sitout() {
     let mut t = Table::new(3);
     let later = t.apps[2].seat.unwrap();
-    t.apps[0].on_link_lost(3);
+    gone_for_good(&mut t.apps[0], 3);
     assert!(!t.apps[0].dealable().contains(&later));
     let input = selected_deal(&t.apps[0], &t.apps[0].dealable(), false);
     t.apps[0].deal_selected(&input).unwrap();
@@ -513,7 +526,7 @@ fn auto_proceed_ignores_who_is_online() {
     t.pump();
     let _gone = t.apps.pop().unwrap();
     for a in t.apps.iter_mut() {
-        a.on_link_lost(3);
+        gone_for_good(a, 3);
     }
     write_and_ready(&mut t.apps[0]);
     write_and_ready(&mut t.apps[1]);
@@ -527,10 +540,17 @@ fn decoy_bid_sets_cards_in_play() {
     let mut t = Table::new(2);
     t.apps[0].action(1);
     t.pump();
+    // Before submitting there is no count to change: submitting chooses it.
+    t.apps[0].set_decoys(4);
+    write(&mut t.apps[0], ["sea", "sky", "fire", "dog"]);
+    let st = t.apps[0].strip();
+    assert!(st.submit && st.go.is_none() && !st.decoys, "the decoy buttons are the way to submit: {st:?}");
+    t.apps[0].submit(2);
+    let st = t.apps[0].strip();
+    assert!(!st.submit && st.decoys && st.decoy_label == "2 decoys", "submitted; the count can still change: {st:?}");
     t.apps[0].set_decoys(3);
-    write_and_ready(&mut t.apps[0]);
-    t.apps[1].set_decoys(0);
-    write_and_ready(&mut t.apps[1]);
+    write(&mut t.apps[1], ["sea", "sky", "fire", "dog"]);
+    t.apps[1].submit(0);
     t.pump();
     let s = &t.apps[1].shared;
     assert_eq!(s.ncards(t.apps[0].seat.unwrap()), 7);
@@ -558,7 +578,7 @@ fn away_players_block_until_someone_starts_without_them() {
     // may simply not have connected to them yet)...
     let gone = t.apps.pop().unwrap();
     for a in t.apps.iter_mut() {
-        a.on_link_lost(3);
+        gone_for_good(a, 3);
     }
     t.pump();
     assert_eq!(t.apps[0].shared.phase(), Phase::Writing);
@@ -650,7 +670,7 @@ fn new_game_starts_over_with_whoever_is_here() {
     assert!(t.apps[0].shared.check(w).done());
     let gone = t.apps.pop().unwrap();
     for a in t.apps.iter_mut() {
-        a.on_link_lost(3);
+        gone_for_good(a, 3);
     }
     t.pump();
     t.apps[0].action(7);
@@ -1186,13 +1206,16 @@ fn card_size_is_local_and_hit_testing_follows_it() {
 }
 
 #[test]
-fn guessing_boots_wrong_cards_silently_and_never_runs_out() {
+fn wrong_cards_stay_put_marked_and_guessing_never_runs_out() {
     let mut t = table_in_guessing(2);
     let w = t.writer_now();
     let g = t.guesser_for(w);
     for round in 0..3 {
-        solve(&mut t, g, true); // a decoy in spot 0 every time
+        // A decoy in spot 0 every time, turned a new way each time.
+        if round == 0 { solve(&mut t, g, true) } else { let at = card_at(&t.apps[g], NSLOTS); tap(&mut t.apps[g], at) }
         t.pump();
+        assert!(t.apps[g].can_check());
+        let before = t.apps[g].shared.layout(w).0[NSLOTS];
         drain(&mut t.apps[g]);
         t.apps[g].action(3);
         let (net, ev) = drain(&mut t.apps[g]);
@@ -1205,18 +1228,45 @@ fn guessing_boots_wrong_cards_silently_and_never_runs_out() {
         t.pump();
         let c = t.apps[0].shared.check(w);
         assert_eq!((c.attempts, c.mask, c.done()), (round + 1, 0b1110, false));
-        assert!(matches!(t.apps[0].shared.layout(w).0[NSLOTS].loc, Loc::Table { .. }), "booted");
+        for a in &t.apps {
+            assert_eq!(a.shared.layout(w).0[NSLOTS], before, "nobody's screen moves it");
+            assert_eq!(a.rejected_at(NSLOTS), Some(0), "marked ✗");
+        }
+        assert!(!t.apps[g].can_check(), "the same guess again can't be right");
+        t.apps[g].action(3);
+        assert_eq!(t.apps[g].shared.check(w).attempts, round + 1);
     }
+    // Dropped on top of the wrong card: that one is out of the way once solved.
     solve(&mut t, g, false);
     t.apps[g].action(3);
     t.pump();
     assert!(t.apps[1].shared.check(w).done());
 }
 
-/// A miss shakes the booted cards on every screen, however the guess's
+#[test]
+fn a_card_buried_where_another_locks_goes_back_to_the_tray() {
+    let mut t = table_in_guessing(2);
+    let w = t.writer_now();
+    let g = t.guesser_for(w);
+    solve(&mut t, g, true);
+    solve(&mut t, g, false); // card 0 lands on top of the decoy in spot 0
+    let one = card_at(&t.apps[g], 1);
+    tap(&mut t.apps[g], one); // and card 1 is turned wrong
+    assert_eq!(t.apps[g].shared.layout(w).0[NSLOTS].loc, Loc::Slot(0));
+    t.apps[g].action(3);
+    t.pump();
+    for a in &t.apps {
+        assert_eq!(a.shared.check(w).mask, 0b1101);
+        let (cards, _) = a.shared.layout(w);
+        assert!(matches!(cards[NSLOTS].loc, Loc::Table { .. }), "the decoy no longer covers the answer");
+        assert_eq!(cards[1].loc, Loc::Slot(1), "the wrong card stays");
+    }
+}
+
+/// A miss shakes the wrong cards on every screen, however the guess's
 /// packets are spread across frames on arrival.
 #[test]
-fn a_miss_shakes_booted_cards_on_other_screens() {
+fn a_miss_shakes_the_wrong_cards_on_other_screens() {
     let mut t = table_in_guessing(3);
     let w = t.writer_now();
     let g = t.guesser_for(w);
@@ -1234,8 +1284,8 @@ fn a_miss_shakes_booted_cards_on_other_screens() {
         t.apps[k].frame(t.t);
         shook = shook.max(t.apps[k].shaking());
     }
-    assert!(matches!(t.apps[k].shared.layout(w).0[NSLOTS].loc, Loc::Table { .. }), "booted");
-    assert!(shook > 0, "the booted card shakes on another screen ({} packets)", net.len());
+    assert_eq!(t.apps[k].shared.layout(w).0[NSLOTS].loc, Loc::Slot(0));
+    assert!(shook > 0, "the wrong card shakes on another screen ({} packets)", net.len());
 }
 
 /// Dragging a card above the board (top of the screen) keeps it on the
@@ -1753,7 +1803,7 @@ fn the_strip_calls_players_by_first_name_unless_two_share_it() {
 fn the_strip_says_who_is_missing_and_offers_to_start_anyway() {
     let mut t = Table::new(3);
     for a in t.apps.iter_mut() {
-        a.links = 2;
+        a.set_links(2);
     }
     assert_eq!(status(&t.apps[0]), "3 players here");
     assert_eq!(t.apps[0].strip().go.map(|b| (b.label, b.act)), Some(("Start".into(), "deal")));
@@ -1766,19 +1816,28 @@ fn the_strip_says_who_is_missing_and_offers_to_start_anyway() {
     let st = t.apps[0].strip();
     assert_eq!(status(&t.apps[0]), "Waiting for *Player 1* and *Player 2*");
     assert_eq!(st.hint.last().map(String::as_str), Some("Waiting for 2"), "shorter versions for narrow screens: {:?}", st.hint);
-    assert_eq!(st.alt.map(|b| (b.label, b.act)), Some(("Start anyway".into(), "proceed")));
+    assert_eq!(st.alt.as_ref().map(|b| (b.label.as_str(), b.act)), Some(("Start anyway", "proceed")));
     assert!(st.go.is_none());
     // Cut off: say so rather than look normal.
-    t.apps[0].links = 0;
+    t.apps[0].set_links(0);
+    assert_eq!(t.apps[0].strip(), st, "a blip changes nothing");
+    wait_out(&mut t.apps[0]);
     let st = t.apps[0].strip();
-    assert!(st.pulse && status(&t.apps[0]) == "Reconnecting to the table…" && st.invite);
+    assert!(status(&t.apps[0]) == "Reconnecting to the table…" && st.invite);
+    // Retries behind the scenes don't change the wording.
+    t.apps[0].relay_connecting = true;
+    assert_eq!(t.apps[0].strip(), st);
+    (t.apps[0].relay_connecting, t.apps[0].connection_failed) = (false, true);
+    assert_eq!(t.apps[0].strip(), st);
+    t.apps[0].set_links(2);
+    assert_eq!(status(&t.apps[0]), "Waiting for *Player 1* and *Player 2*");
 }
 
 #[test]
 fn a_watcher_and_the_writer_see_who_is_being_guessed() {
     let mut t = table_in_guessing(3);
     for a in t.apps.iter_mut() {
-        a.links = 2;
+        a.set_links(2);
     }
     let w = t.writer_now();
     let writer = t.idx_of_seat(w);
@@ -1817,7 +1876,7 @@ fn a_saved_table_is_restored_from_this_version_without_an_age_limit() {
 fn sheets_say_who_is_doing_what_and_how_the_round_went() {
     let mut t = table_in_guessing(3);
     for a in t.apps.iter_mut() {
-        a.links = 2;
+        a.set_links(2);
     }
     let w = t.writer_now();
     let g = t.guesser_for(w);
@@ -1847,7 +1906,7 @@ fn sheets_say_who_is_doing_what_and_how_the_round_went() {
 }
 
 #[test]
-fn a_rejected_placement_is_marked_when_it_comes_back() {
+fn a_rejected_placement_is_marked_until_it_is_moved_or_turned() {
     let mut t = table_in_guessing(3);
     let w = t.writer_now();
     let g = t.guesser_for(w);
@@ -1862,16 +1921,6 @@ fn a_rejected_placement_is_marked_when_it_comes_back() {
     t.apps[g].action(3);
     t.pump();
     assert!(t.apps[g].shared.check(w).rejected(0, 0, wrong));
-    // Put it back in spot 0, turned the same wrong way: every screen marks it.
-    let a = &mut t.apps[g];
-    a.settle();
-    let (from, to) = (card_at(a, 0), a.slot_screen(0));
-    drag(a, from, to);
-    while t.apps[g].scene().cards[0].rot != wrong {
-        let at = card_at(&t.apps[g], 0);
-        tap(&mut t.apps[g], at);
-    }
-    t.pump();
     assert_eq!(t.apps[g].rejected_at(0), Some(0));
     assert_eq!(t.apps[other].rejected_at(0), Some(0), "the mark is shared");
     // Turned once more: a turn not yet tried here, so no mark.
@@ -2032,4 +2081,92 @@ fn on_a_wide_screen_guess_sits_by_the_clover_clear_of_cards_and_tray() {
         (wa.w, wa.h) = (sw, sh);
         assert_eq!(wa.strip().go_at, None);
     }
+}
+
+#[test]
+fn a_player_who_drops_off_counts_as_here_until_they_stay_gone() {
+    let mut t = Table::new(2);
+    let ben = t.apps[1].seat.unwrap();
+    let a = &mut t.apps[0];
+    let before = a.ui_json();
+    a.on_link_lost(2);
+    a.frame(a.now + 3000.0);
+    assert_eq!(a.ui_json(), before, "a blip changes nothing on the page");
+    // A phone asleep for an hour gets the full wait when it wakes.
+    a.frame(a.now + 3_600_000.0);
+    assert!(a.present().contains(&ben));
+    // Back in time: the earlier drop is forgotten.
+    let device = *a.peers.keys().next().unwrap();
+    let mut hello = Vec::new();
+    encode(&Msg::Hello { device, seat: ben, sum: 0, ver: PROTOCOL }, &mut hello);
+    a.on_packet(&hello, 9);
+    wait_out(a);
+    assert!(a.present().contains(&ben));
+    a.on_link_lost(9);
+    wait_out(a);
+    assert!(!a.present().contains(&ben), "gone for good shows as away");
+}
+
+#[test]
+fn a_pointer_shows_to_others_only_while_it_drags_a_card() {
+    let mut t = table_in_guessing(2);
+    let w = t.writer_now();
+    let (g, o) = (t.guesser_for(w), t.idx_of_seat(w));
+    let from = card_at(&t.apps[g], 0);
+    // Moving about, tapping and spinning the board are private.
+    t.apps[g].pointer_move(from.0, from.1);
+    t.pump();
+    tap(&mut t.apps[g], from);
+    t.pump();
+    let (cx, cy) = t.apps[g].board_screen(0.0, 0.0);
+    drag(&mut t.apps[g], (cx + 60.0, cy), (cx, cy + 60.0));
+    t.t += 100.0;
+    t.pump();
+    assert!(t.apps[o].cursors.is_empty(), "nothing was sent");
+    t.apps[g].settle();
+    let from = card_at(&t.apps[g], 0);
+    t.apps[g].pointer_down(from.0, from.1);
+    t.apps[g].pointer_move(from.0 + 40.0, from.1 + 20.0);
+    t.t += 100.0;
+    t.pump();
+    let seen = |a: &App| a.cursors.values().map(|c| (c.kind != 0, c.card)).collect::<Vec<_>>();
+    assert_eq!(seen(&t.apps[o]), vec![(true, Some(0))]);
+    t.apps[g].pointer_up(from.0 + 40.0, from.1 + 20.0);
+    t.t += 100.0;
+    t.pump();
+    assert_eq!(seen(&t.apps[o]), vec![(false, None)], "letting go hides it");
+}
+
+#[test]
+fn a_card_held_while_the_table_changes_clover_is_let_go() {
+    let mut t = Table::new(3);
+    t.apps[0].action(1);
+    t.pump();
+    for (k, decoys) in [4, 0, 4].into_iter().enumerate() {
+        write(&mut t.apps[k], ["sea", "sky", "fire", "dog"]);
+        t.apps[k].submit(decoys);
+        t.pump();
+    }
+    let puzzles = t.apps[0].shared.puzzles();
+    let small = puzzles.iter().position(|&w| t.apps[0].shared.ncards(w) == 4).unwrap();
+    let big = (small + 1) % 3;
+    let g = t.idx_of_seat(puzzles[(small + 2) % 3]);
+    t.apps[g].jump(big);
+    t.pump();
+    t.apps[g].settle();
+    let from = card_at(&t.apps[g], 7);
+    t.apps[g].pointer_down(from.0, from.1);
+    t.apps[g].pointer_move(from.0 + 30.0, from.1 - 30.0);
+    // Someone else jumps to a clover with fewer cards, mid-drag.
+    let mut other = app(5);
+    other.on_packet(&t.apps[g].snapshot(), 9);
+    other.join("Other");
+    other.jump(small);
+    for p in drain(&mut other).0 {
+        t.apps[g].on_packet(&p, 9);
+    }
+    let cards = t.apps[g].shared.cards.clone();
+    t.apps[g].pointer_move(from.0 + 60.0, from.1 - 60.0);
+    t.apps[g].pointer_up(from.0 + 60.0, from.1 - 60.0);
+    assert_eq!(t.apps[g].shared.cards, cards, "the new clover's cards are untouched");
 }

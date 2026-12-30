@@ -230,13 +230,12 @@ try {
   await snap('07-writing-editor', A, { viewports: [[390, 844]] });
   await A.page.keyboard.press('Escape');
   for (const [k, leaf] of ['top', 'right', 'bottom', 'left'].entries()) await A.tool('write_clue', { leaf, text: CLUES[k] });
-  await A.tool('set_decoys', { count: 4 });
   await snap('08-writing-done', A);
   for (const d of others.slice(0, 3)) {
     for (const [k, leaf] of ['top', 'right', 'bottom', 'left'].entries()) await d.tool('write_clue', { leaf, text: CLUES[(k + 1) % 4] });
-    await d.tool('submit_clover');
+    await d.tool('submit_clover', { decoys: 1 });
   }
-  await A.tool('submit_clover');
+  await A.tool('submit_clover', { decoys: 4 });
   await until(async () => (await A.table()).readyCount === 4);
   await snap('09-waiting', A);
   await A.page.click('#menuBtn'); await A.page.waitForSelector('#menuSheet.open');
@@ -244,7 +243,7 @@ try {
   await A.page.evaluate(() => document.querySelectorAll('.overlay').forEach((o) => o.classList.remove('open')));
   for (const d of others.slice(3)) {
     for (const [k, leaf] of ['top', 'right', 'bottom', 'left'].entries()) await d.tool('write_clue', { leaf, text: CLUES[(k + 2) % 4] });
-    await d.tool('submit_clover');
+    await d.tool('submit_clover', { decoys: 1 });
   }
 
   // ---- guessing -----------------------------------------------------------------------

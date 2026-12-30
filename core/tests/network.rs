@@ -294,7 +294,7 @@ impl Sim {
         for k in 0..self.devs.len() {
             let links = self.links.keys().filter(|(i, j)| *i == k || *j == k).count() as u32;
             let Some(a) = self.devs[k].app.as_mut() else { continue };
-            a.links = links;
+            a.set_links(links);
             if let Some(why) = strip_lie(a).filter(|_| self.devs[k].strip_bad.is_none()) {
                 self.devs[k].strip_bad = Some(format!("at {:.0} ms: {why}", self.now));
             }
@@ -367,8 +367,8 @@ impl Sim {
                 for d in 0..4u8 {
                     a.set_clue(d, ["sea", "sky", "fire", "dog", "ice"][self.r.below(5)], false);
                 }
-                a.action(2);
-                "write + toggle ready".into()
+                if a.seat.is_some_and(|w| a.shared.is_ready(w)) { a.action(2) } else { a.submit(self.r.below(5) as u8) }
+                "write + submit or take back".into()
             }
             28..=31 => {
                 a.set_clue(self.r.below(4) as u8, ["", "moon", "tea"][self.r.below(3)], false);
@@ -805,7 +805,7 @@ fn run(seed: u64, rough: Rough, story: Story, cov: &mut Coverage) {
                     a.set_clue(d, "clue", false);
                 }
                 if !a.shared.is_ready(a.seat.unwrap()) {
-                    a.action(2);
+                    a.submit(1);
                 }
             }
         }
@@ -835,7 +835,7 @@ fn run(seed: u64, rough: Rough, story: Story, cov: &mut Coverage) {
             if a.can_write() {
                 a.action(cloverleaf::app::ACT_WRITE);
                 for d in 0..4 { a.set_clue(d, "clue", false); }
-                if !a.shared.is_ready(a.seat.unwrap()) { a.action(2); }
+                if !a.shared.is_ready(a.seat.unwrap()) { a.submit(1); }
             }
         }
     }
@@ -898,7 +898,8 @@ fn strip_lie(a: &App) -> Option<String> {
     let seated = a.seat.is_some_and(|me| sh.players().contains(&me));
     let in_round = a.seat.is_some_and(|me| sh.round.players().contains(&me));
     let me_ready = a.seat.is_some_and(|me| sh.is_ready(me));
-    if first.contains("aiting for") && !st.pulse {
+    let cut_off = a.cut_off() && ["Reconnecting", "Couldn't connect", "Connecting", "Waiting for others"].iter().any(|w| first.starts_with(w));
+    if first.contains("aiting for") && !cut_off {
         let mut want: Vec<String> = sh.round_players().iter().filter(|p| !sh.is_ready(**p)).map(|&p| a.short_name(p)).collect();
         let mut got = bold.clone();
         want.sort();
@@ -907,13 +908,13 @@ fn strip_lie(a: &App) -> Option<String> {
             return Some(format!("{first:?} but still writing: {want:?}"));
         }
     }
-    if st.alt.as_ref().is_some_and(|b| b.act == "proceed") && bold.is_empty() && !st.pulse {
+    if st.alt.as_ref().is_some_and(|b| b.act == "proceed") && bold.is_empty() && !cut_off {
         return Some(format!("offers {:?} without saying who is missing ({first:?})", st.alt));
     }
     if let Phase::Guessing(k) = a.view_phase() {
         let w = sh.puzzles()[k];
         let named = format!("{}'s", a.short_name(w));
-        if !st.pulse && Some(w) != a.seat && first.contains("clover") && bold.first() != Some(&named) {
+        if !cut_off && Some(w) != a.seat && first.contains("clover") && bold.first() != Some(&named) {
             return Some(format!("{first:?} but the clover on the board is {named}"));
         }
     }
@@ -922,7 +923,7 @@ fn strip_lie(a: &App) -> Option<String> {
         Phase::Guessing(k) => a.seat == Some(sh.puzzles()[k]) && !sh.check(sh.puzzles()[k]).done(),
         _ => false,
     };
-    if seated && a.links > 0 && st.go.is_none() && st.alt.is_none() && !waiting {
+    if seated && a.links > 0 && st.go.is_none() && !st.submit && st.alt.is_none() && !waiting {
         return Some(format!("nothing to press in {:?} ({first:?})", sh.phase()));
     }
     None
@@ -998,7 +999,7 @@ fn play_on(a: &mut App) {
                 for d in 0..4u8 {
                     a.set_clue(d, "clue", false);
                 }
-                a.action(2);
+                a.submit(1);
             }
             _ => a.action(5),
         },
@@ -1034,7 +1035,7 @@ fn steer(s: &mut Sim, story: Story, step: u32, half: usize) {
                             for d in 0..4u8 {
                                 edit(a, d, w);
                             }
-                            a.action(2);
+                            a.submit(1);
                         }),
                         _ => s.with(k, "proceeds", |a| a.action(5)),
                     }
@@ -1248,7 +1249,7 @@ fn story_invited_group_arrives_separately() {
             a.load_invite(&i.room, &i.json()).unwrap();
             a.join(NAMES[k]);
             for d in 0..4 { a.set_clue(d, &format!("{seed}-{k}-{d}"), false); }
-            if k != n - 1 { a.action(2); alone += 1; }
+            if k != n - 1 { a.submit(1); alone += 1; }
             s.tick();
             assert_eq!(s.devs[k].app.as_ref().unwrap().shared.phase(), Phase::Writing);
             s.reload(k);
@@ -1267,7 +1268,7 @@ fn story_invited_group_arrives_separately() {
             s.tick();
         }
         for (_, a) in s.apps() { assert_eq!(a.shared.phase(), Phase::Writing); }
-        s.devs[n - 1].app.as_mut().unwrap().action(2);
+        s.devs[n - 1].app.as_mut().unwrap().submit(1);
         s.heal_for(600);
         let expected = s.digest_of(0);
         for k in 0..n {
@@ -1317,7 +1318,7 @@ fn story_invited_subset_guesses_before_late_writers_arrive() {
             a.join(NAMES[k]);
             if k > 0 {
                 for d in 0..4 { a.set_clue(d, &format!("{seed}-{k}"), false); }
-                a.action(2);
+                a.submit(1);
             }
         }
         for _ in 0..150 { s.reconnect_some(1000); s.tick(); }
@@ -1343,7 +1344,7 @@ fn story_invited_subset_guesses_before_late_writers_arrive() {
         s.reload(0);
         s.heal_for(200);
         for d in 2..4 { s.devs[0].app.as_mut().unwrap().set_clue(d, "late draft", false); }
-        s.devs[0].app.as_mut().unwrap().action(2);
+        s.devs[0].app.as_mut().unwrap().submit(1);
         s.heal_for(400);
         late_submitted += 1;
         let expected = s.digest_of(0);
@@ -1464,7 +1465,7 @@ fn a_card_held_by_a_phone_that_vanished_is_let_go() {
         for d in 0..4u8 {
             a.set_clue(d, "clue", false);
         }
-        a.action(2);
+        a.submit(1);
         s.heal();
     }
     let w = s.devs[0].app.as_ref().unwrap().scene().writer.unwrap();

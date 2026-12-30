@@ -139,7 +139,7 @@ try {
     assert.equal((await table(p)).players.length, 4);
     assert.equal(await p.evaluate(() => window.__cl.peerCount()), 0);
     await write(p, name);
-    assert.equal((await tool(p, 'submit_clover')).ok, true);
+    assert.equal((await tool(p, 'submit_clover', { decoys: 1 })).ok, true);
     await sleep(300);
     assert.equal((await table(p)).phase, 'writing', 'a lone submission must wait for the reserved group');
     await saveAndAge(p);
@@ -158,7 +158,7 @@ try {
     assert.equal(await p.evaluate(() => window.__cl.digest().dealt.length), 4);
   }
   await write(pages[0], 'Ana', ['right', 'bottom', 'left']);
-  await tool(pages[0], 'submit_clover');
+  await tool(pages[0], 'submit_clover', { decoys: 1 });
   await Promise.all(pages.map((p) => p.waitForFunction(() => window.__cl.ui().phase === 'guessing' && window.__cl.ui().n === 4)));
   await agree(pages);
   pass('month-old drafts restore, all four submissions merge, and guessing starts with all four clovers');
@@ -199,7 +199,7 @@ try {
     live[k] = await open(groupCtx[k], partial.url);
     await choose(live[k], names[k]);
     await write(live[k], names[k]);
-    await tool(live[k], 'submit_clover');
+    await tool(live[k], 'submit_clover', { decoys: 1 });
   }
   await live[1].waitForFunction(() => window.__cl.ui().readyCount === 2);
   assert.equal(await live[1].textContent('#alt'), 'Start anyway');

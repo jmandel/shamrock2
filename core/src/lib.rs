@@ -130,11 +130,7 @@ pub extern "C" fn on_message(len: u32, link: u32) {
 /// How many connections to other devices are open (for the status strip).
 #[no_mangle]
 pub extern "C" fn set_links(n: u32) {
-    g().app.links = n;
-    if n > 0 {
-        g().app.connection_failed = false;
-        g().app.relay_connecting = false;
-    }
+    g().app.set_links(n);
 }
 
 /// A discovered peer could not connect (as distinct from nobody being here).
@@ -331,6 +327,12 @@ pub extern "C" fn set_decoys(n: u32) {
     g().app.set_decoys(n.min(255) as u8);
 }
 
+/// Submit this player's clover with `decoys` extra cards.
+#[no_mangle]
+pub extern "C" fn submit(decoys: u32) {
+    g().app.submit(decoys.min(255) as u8);
+}
+
 /// Clue text is in the inbox. `advance` != 0 opens the next empty leaf.
 #[no_mangle]
 pub extern "C" fn set_clue(idx: u32, len: u32, advance: u32) {
@@ -408,7 +410,7 @@ pub extern "C" fn probe_hub() {
     probe2(g().app.hub_screen());
 }
 
-/// How many cards are shaking (booted by a guess) right now.
+/// How many cards are shaking (guessed wrong) right now.
 #[no_mangle]
 pub extern "C" fn probe_shaking() -> u32 {
     g().app.shaking() as u32

@@ -44,14 +44,14 @@ try {
     check(t.clover.solvedSpots.length === 0 && t.clover.cards.every((c) => typeof c.words.top === 'string' && typeof c.words.left === 'string'),
       `${p.name}: no solved spots while writing, and card words named by edge`, JSON.stringify(t.clover.cards[0]));
     for (const leaf of ['top', 'right', 'bottom', 'left']) await p.tool('write_clue', { leaf, text: `${p.name.toLowerCase()} ${leaf}` });
-    await p.tool('set_decoys', { count: 1 });
-    const r = await p.tool('submit_clover');
+    check(!(await p.tool('submit_clover')).ok, `${p.name} can't submit without choosing a decoy count`);
+    const r = await p.tool('submit_clover', { decoys: 1 });
     check(r.ok, `${p.name} submits through submit_clover`, r.result);
   }
   check(await until(async () => (await P[0].table()).phase === 'guessing'), 'guessing begins once all submit');
 
   // Guess every clover: put the answer cards in their spots, then turn the
-  // ones that bounce until they lock. (The test peeks at which card is which;
+  // wrong ones until they lock. (The test peeks at which card is which;
   // the tools themselves never say.)
   for (let k = 0; k < 3; k++) {
     await until(async () => (await P[0].table()).clover.index === k);
@@ -78,8 +78,8 @@ try {
       if (t.clover.solved) break;
       for (let s = 0; s < 4; s++) {
         if (t.clover.solvedSpots.includes(s)) continue;
-        // A card that bounced comes back unturned, so turn it once more each try.
-        if (round > 0) await g.tool('turn_card', { card: labels[s], times: round, clover: t.clover.index });
+        // A wrong card stays as it was, so one more turn is a new try.
+        if (round > 0) await g.tool('turn_card', { card: labels[s], times: 1, clover: t.clover.index });
         const r = await g.tool('place_card', { card: labels[s], spot: s, clover: t.clover.index });
         if (!r.ok) check(false, 'place_card puts a card in a spot', r.result);
       }
